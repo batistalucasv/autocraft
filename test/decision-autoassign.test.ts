@@ -7,7 +7,7 @@ import { afterEach, test } from "node:test";
 import { addLogin } from "../src/access.ts";
 import { auditLog } from "../src/dash/api/admin.ts";
 import { listAudit } from "../src/data/control/index.ts";
-import { openDecisionsOf, openQuestionsFor, loadQuestion } from "../src/data/item/index.ts";
+import { addNotes, openDecisionsOf, openQuestionsFor, loadQuestion } from "../src/data/item/index.ts";
 import { queryDb } from "../src/db/query-db.ts";
 import { handleMcp, type McpEnv } from "../src/dash/mcp/index.ts";
 import { AUTO_ASSIGN_RESTORED_AUDIT, decisionAssigneeOf, decisionAssigneesOf, lapsedAssigneesOf, setDecisionAssignee } from "../src/item/autoassign.ts";
@@ -401,7 +401,7 @@ test("a legacy decision (no normal inbox kept) whose assignee changed between th
   await q.run(q.k.updateTable("main.questions").set({ normal_inbox: null }).where("id", "=", legacy.id));
   await setPermission(w, { lee: "read" });
   const plan = await planLapsedRestores(w.db);
-  assert.deepEqual(plan.map((p) => [p.q.id, p.to]), [[legacy.id, await inboxOf(w.db, ITEM)]]);
+  assert.deepEqual(plan.map((p) => p.q.id), [legacy.id], "read while lee has lapsed: the legacy decision is to go back (its inbox is worked out when it is moved)");
 
   // The setting moves to mia after the read. The decision is still with lee alone and unchanged, so it goes back as read.
   await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "mia"));
@@ -424,4 +424,87 @@ test("a legacy decision a maintainer reassigned between the read and the write i
   assert.equal((await w.db.write(() => reassignDecision(w.db, { item: ITEM, questionId: legacy.id, to: "mia", by, at: LATER }))).ok, true);
   assert.deepEqual(await w.db.write(() => applyLapsedRestores(w.db, plan, EVEN_LATER)), []);
   assert.deepEqual((await loadQuestion(w.db, legacy.id))?.inbox, ["mia"]);
+});
+
+test("a decision whose holder may answer again between the read and the write is not put back", async () => {
+  const w = (current = await (await world()).repo());
+  await people(w);
+  await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "lee"));
+  const on = await w.db.write(() => ask(w.db, ITEM, askSpec(["ann", "mia"]), AT));
+  await setPermission(w, { lee: "read" });
+  const plan = await planLapsedRestores(w.db);
+  assert.deepEqual(plan.map((p) => p.q.id), [on.id], "read while lee has lapsed: the decision is to go back");
+
+  await setPermission(w, { lee: "write" });
+  assert.deepEqual(await w.db.write(() => applyLapsedRestores(w.db, plan, EVEN_LATER)), [], "lee may answer again: nothing is moved");
+  assert.deepEqual((await loadQuestion(w.db, on.id))?.inbox, ["lee"], "the decision stays with lee");
+});
+
+test("a legacy decision a maintainer reassigned away and back to a holder who may answer again is not put back", async () => {
+  const w = (current = await (await world()).repo());
+  await people(w);
+  await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "lee"));
+  const legacy = await w.db.write(() => ask(w.db, ITEM, askSpec(["ann"]), AT));
+  const q = queryDb(w.db);
+  await q.run(q.k.updateTable("main.questions").set({ normal_inbox: null }).where("id", "=", legacy.id));
+  await setPermission(w, { lee: "read" });
+  const plan = await planLapsedRestores(w.db);
+
+  // Away to mia, then back to lee once lee may write again: the same inbox, and no normal inbox kept to tell it apart.
+  const by = { login: "root", role: "operator", canWrite: async () => true };
+  assert.equal((await w.db.write(() => reassignDecision(w.db, { item: ITEM, questionId: legacy.id, to: "mia", by, at: LATER }))).ok, true);
+  await setPermission(w, { lee: "write" });
+  assert.equal((await w.db.write(() => reassignDecision(w.db, { item: ITEM, questionId: legacy.id, to: "lee", by, at: LATER }))).ok, true);
+
+  assert.deepEqual(await w.db.write(() => applyLapsedRestores(w.db, plan, EVEN_LATER)), [], "lee may answer again: the maintainer's assignment stands");
+  assert.deepEqual((await loadQuestion(w.db, legacy.id))?.inbox, ["lee"]);
+});
+
+test("a legacy decision goes back to the item's normal inbox as it is when restored, not as it was when read", async () => {
+  const w = (current = await (await world()).repo());
+  await people(w);
+  await addLogin(w.db, "root", "zoe", "maintainer", null);
+  await setPermission(w, { zoe: "write" });
+  await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "lee"));
+  const legacy = await w.db.write(() => ask(w.db, ITEM, askSpec(["ann"]), AT));
+  const q = queryDb(w.db);
+  await q.run(q.k.updateTable("main.questions").set({ normal_inbox: null }).where("id", "=", legacy.id));
+  await setPermission(w, { lee: "read" });
+  const plan = await planLapsedRestores(w.db);
+
+  // zoe, who may write to the repo, writes on the item after the read: she is now one of its participants.
+  await w.db.write(() => addNotes(w.db, { item: ITEM, from: "zoe", to: ["ann"], text: "look at this", at: LATER }));
+  const fresh = await w.db.write(() => inboxOf(w.db, ITEM));
+  assert.ok(fresh.includes("zoe"), "the item's normal inbox now names zoe");
+
+  const [moved] = await w.db.write(() => applyLapsedRestores(w.db, plan, EVEN_LATER));
+  assert.deepEqual([...moved?.to ?? []].sort(), [...fresh].sort(), "the decision goes to the inbox worked out when it is put back");
+  assert.deepEqual([...(await loadQuestion(w.db, legacy.id))?.inbox ?? []].sort(), [...fresh].sort());
+});
+
+test("the restore reads the same whatever the number of decisions it moves back, so its reads are not one per decision", async () => {
+  // A legacy decision is the costly case (its item's normal inbox is read). Counted with db.meter: statements (a Postgres round trip
+  // is at most one per statement, and a wave's statements share one), so the reads must not grow with the batch.
+  const measure = async (n: number) => {
+    const w = (current = await (await world()).repo());
+    await people(w);
+    await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "lee"));
+    const q = queryDb(w.db);
+    for (let i = 1; i <= n; i++) {
+      const on = await w.db.write(() => ask(w.db, { repo: "app", number: i }, askSpec(["ann", "mia"]), AT));
+      await q.run(q.k.updateTable("main.questions").set({ normal_inbox: null }).where("id", "=", on.id));
+    }
+    await setPermission(w, { lee: "read" });
+    const plan = await w.db.meter(() => planLapsedRestores(w.db));
+    const apply = await w.db.meter(() => w.db.write(() => applyLapsedRestores(w.db, plan.value, LATER)));
+    w.close();
+    current = null;
+    return { planned: plan.value.length, moved: apply.value.length, plan: plan.stats.statements, writeReads: apply.stats.statements - apply.value.length };
+  };
+  const one = await measure(1);
+  const batch = await measure(RESTORE_PER_SWEEP);
+  assert.equal(one.planned, 1);
+  assert.equal(batch.moved, RESTORE_PER_SWEEP, "every decision in the batch is moved back");
+  assert.ok(batch.plan <= one.plan, "the read of the plan does not grow with the decisions");
+  assert.ok(batch.writeReads <= one.writeReads, "the write's reads (all but one statement per move and the audit) do not grow with the decisions");
 });

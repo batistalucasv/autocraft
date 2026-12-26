@@ -80,6 +80,25 @@ export async function noteParticipants(db: Db, item: ItemKey): Promise<string[]>
 }
 
 /**
+ * The writers and recipients of the notes of several items, by `repo#number`, as stored (not yet checked for write access: a caller
+ * decides with grantsWrite once it has read the access of those logins). 1 statement, however many items.
+ */
+export async function noteLoginsOfItems(db: Db, items: readonly (readonly [string, number])[]): Promise<Map<string, { from: string; to: string }[]>> {
+  const out = new Map<string, { from: string; to: string }[]>();
+  if (!items.length) return out;
+  const q = queryDb(db);
+  const rows = await q.all(q.k.selectFrom("item_notes").select(["repo", "number", "from_login", "to_login"]).where(kx.refIn(db, "item_notes", items)),
+    { label: "item.noteLoginsOfItems" });
+  for (const r of rows) {
+    const k = `${r.repo}#${Number(r.number)}`;
+    const list = out.get(k) ?? [];
+    list.push({ from: r.from_login, to: r.to_login });
+    out.set(k, list);
+  }
+  return out;
+}
+
+/**
  * Whether `login` may write to `repo`, by the access rows and levels read for it (the test withWriteAccess applies, in memory, so a
  * caller that reads many logins in one wave decides each the same way).
  */

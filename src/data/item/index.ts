@@ -25,7 +25,7 @@ export type { ColumnRead } from "../../db/kx.ts";
 export { emptyRound, loadFactsRound, roundAsks, type RoundAsks, type RoundRows } from "./facts-round.ts";
 export { addInbox, claimDueInbox, claimKept, findInbox, hasStoredEvents, itemsWithPending, inboxDue, inboxTries, mergeEventsKept, releaseFailedInbox, removeInbox, removeInboxEvents, removeInboxMany, resumeInbox, retryInbox, stuckInbox, type InboxRow, type StuckInbox } from "./inbox.ts";
 export { loadSensitive, saveSensitive, type SensitiveAnswer, type SensitiveRow, type SensitiveStored, type SensitiveUnread } from "./sensitive.ts";
-export { addNotes, forgetReplyAuthor, loadMessage, markNotesRead, noteAudience, noteParticipants, unreadNotes, unrepliedMessages, grantsWrite, withWriteAccess, type NoteRow } from "./notes.ts";
+export { addNotes, forgetReplyAuthor, loadMessage, markNotesRead, noteAudience, noteLoginsOfItems, noteParticipants, unreadNotes, unrepliedMessages, grantsWrite, withWriteAccess, type NoteRow } from "./notes.ts";
 
 const parse = <T>(text: string | null | undefined, fallback: T): T => {
   if (text === null || text === undefined) return fallback;

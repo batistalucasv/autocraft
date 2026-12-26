@@ -7,9 +7,9 @@ import type { Db } from "../db/index.ts";
 import { t } from "../i18n/index.ts";
 import { AUTO_RULE, type Ask, type By, type Facts, type ItemKey, type Question } from "./contract.ts";
 import type { Command } from "../commands/contract.ts";
-import { loadConversationsOfItem, loadMessages } from "../data/chat/index.ts";
-import { answerQuestion, insertQuestion, loadItemRow, loadQuestion, moveOpenQuestion, noteParticipants, openQuestionsFor, openQuestionsOfRepos, openQuestionsWithNormalInbox, withdrawQuestion, withWriteAccess } from "../data/item/index.ts";
-import { permKey } from "../data/access/index.ts";
+import { conversationsOfItems, loadMessages } from "../data/chat/index.ts";
+import { answerQuestion, grantsWrite, insertQuestion, loadItemRows, loadQuestion, moveOpenQuestion, noteLoginsOfItems, openQuestionsFor, openQuestionsOfRepos, openQuestionsWithNormalInbox, withdrawQuestion } from "../data/item/index.ts";
+import { loadAccess, loadPermissions, permKey } from "../data/access/index.ts";
 import { addAudit } from "../data/control/index.ts";
 import { causeHolds } from "./next.ts";
 import { AUTO_ASSIGN_ACTOR, AUTO_ASSIGN_RESTORED_AUDIT, autoAssignOf, decisionAssigneesOf, lapsedPairsOf, recordAutoAssign } from "./autoassign.ts";
@@ -41,25 +41,28 @@ export const RESTORE_PER_SWEEP = 10;
 
 const sameLogin = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/** A decision the restore moved back: its item, its question, and the inbox it went to. */
+type Restored = { item: ItemKey; question: number; to: string[] };
+
 /**
  * Puts back the normal inbox of each open decision that is shown to one person alone, once that person may no longer answer (write
  * access or role lost), so that no decision stays out of every inbox. A decision the setting routed (one with a normal inbox kept,
  * Question.normalInbox) is picked whichever person the setting names now, so changing or clearing the setting does not strand it. A
  * decision opened before the normal inbox was kept (no normalInbox) is picked only while that person is the repo's current decision
- * assignee, and gets the item's normal inbox worked out now. A decision a maintainer reassigned has no normal inbox (moveOpenQuestion
- * clears it), so it is never picked unless it is the current assignee's and still shown to them alone. Each move is audited
- * (`decision-autoassign-restored`) in the same write. Run by the sweep (src/item/sweep.ts). Returns the decisions it moved.
+ * assignee. A decision a maintainer reassigned has no normal inbox (moveOpenQuestion clears it), so it is never picked unless it is
+ * the current assignee's and still shown to them alone. Each move is audited (`decision-autoassign-restored`) in the same write. Run
+ * by the sweep (src/item/sweep.ts). Returns the decisions it moved.
  */
-export async function restoreLapsedDecisions(db: Db, at: string): Promise<{ item: ItemKey; question: number; to: string[] }[]> {
+export async function restoreLapsedDecisions(db: Db, at: string): Promise<Restored[]> {
   return await applyLapsedRestores(db, await planLapsedRestores(db), at);
 }
 
-/** A decision to move back: the question as it was read, and the inbox it goes back to. */
-export type RestorePlan = { q: Question; to: string[] };
+/** A decision to move back, as it was read. Where it goes is worked out when it is moved (applyLapsedRestores). */
+export type RestorePlan = { q: Question };
 
 /**
- * The read half of restoreLapsedDecisions: the decisions to move back, as they are now. Writes nothing; applyLapsedRestores acts on
- * this snapshot and moves only those still as they were read.
+ * The read half of restoreLapsedDecisions: the decisions to move back, as they are now, at most RESTORE_PER_SWEEP. Writes nothing, and
+ * reads in a fixed number of waves whatever the number of decisions (the holders' access is one wave; nothing is read per decision).
  */
 export async function planLapsedRestores(db: Db): Promise<RestorePlan[]> {
   const [assignees, routed] = await db.together(() => Promise.all([decisionAssigneesOf(db), openQuestionsWithNormalInbox(db)]));
@@ -69,28 +72,29 @@ export async function planLapsedRestores(db: Db): Promise<RestorePlan[]> {
     && (q.normalInbox !== undefined || sameLogin(q.inbox[0]!, assignees.get(q.item.repo) ?? "")));
 
   const lapsed = await lapsedPairsOf(db, candidates.map((q) => ({ login: q.inbox[0]!, repo: q.item.repo })));
-  const picked = candidates.filter((q) => lapsed.has(permKey(q.inbox[0]!, q.item.repo))).slice(0, RESTORE_PER_SWEEP);
-  const moves: RestorePlan[] = [];
-  for (const q of picked) {
-    // A decision opened before the normal inbox was kept: its normal inbox is worked out now (one read per such decision).
-    const to = q.normalInbox ?? await inboxOf(db, q.item);
-    if (to.length === 1 && sameLogin(to[0]!, q.inbox[0]!)) continue;
-    moves.push({ q, to });
-  }
-  return moves;
+  return candidates.filter((q) => lapsed.has(permKey(q.inbox[0]!, q.item.repo))).slice(0, RESTORE_PER_SWEEP).map((q) => ({ q }));
 }
 
 /**
- * The write half of restoreLapsedDecisions: one write moves each planned decision whose question is still as it was read (open,
- * same inbox and same normal inbox, moveOpenQuestion), and audits each move in the same write. A decision that was asked again,
- * reassigned, or otherwise changed since it was read is left alone. Returns the decisions it moved.
+ * The write half of restoreLapsedDecisions, in one write. It reads again, in one wave, what each planned move depends on: whether its
+ * holder may still not answer, and, for a decision with no normal inbox kept, the item's normal inbox as it is now. A decision whose
+ * holder may answer again is left with them. A legacy decision goes to the inbox read here, never to one read earlier. Each move that
+ * remains is a compare-and-set (moveOpenQuestion: still open, with the inbox and normal inbox it was read with), and each is audited in
+ * the same write. A decision asked again, reassigned, or otherwise changed since it was read is left alone. Returns the decisions moved.
  */
-export async function applyLapsedRestores(db: Db, moves: readonly RestorePlan[], at: string): Promise<{ item: ItemKey; question: number; to: string[] }[]> {
-  if (!moves.length) return [];
+export async function applyLapsedRestores(db: Db, plans: readonly RestorePlan[], at: string): Promise<Restored[]> {
+  if (!plans.length) return [];
   return await db.write(async () => {
-    const out: { item: ItemKey; question: number; to: string[] }[] = [];
+    const holders = [...new Map(plans.map(({ q }) => [permKey(q.inbox[0]!, q.item.repo), { login: q.inbox[0]!, repo: q.item.repo }])).values()];
+    const legacy = plans.filter(({ q }) => q.normalInbox === undefined).map(({ q }) => q.item);
+    const [lapsed, fresh] = await db.together(() => Promise.all([lapsedPairsOf(db, holders), inboxesOf(db, legacy)]));
+
+    const out: Restored[] = [];
     const rows: Parameters<typeof addAudit>[1] = [];
-    for (const { q, to } of moves) {
+    for (const { q } of plans) {
+      if (!lapsed.has(permKey(q.inbox[0]!, q.item.repo))) continue;
+      const to = q.normalInbox ?? fresh.get(itemRef(q.item)) ?? [];
+      if (to.length === 1 && sameLogin(to[0]!, q.inbox[0]!)) continue;
       if (!(await moveOpenQuestion(db, q.id, q.inbox, to, q.normalInbox ?? null))) continue;
       const ref = `${q.item.repo}#${q.item.number}`;
       out.push({ item: q.item, question: q.id, to });
@@ -148,27 +152,56 @@ export async function inbox(db: Db, login: string): Promise<Question[]> {
   return await openQuestionsFor(db, login);
 }
 
+/** `repo#number`: the key of an item in the maps the batched reads return. */
+const itemRef = (item: ItemKey): string => `${item.repo}#${item.number}`;
+
 /**
  * Who a new question goes to: the starter, the approver, the item's chat participants, notes' writers and recipients who
  * maintain the repo, and the people the question names itself (`also`: a needed-by question's dependants' starters and approvers).
  */
 export async function inboxOf(db: Db, item: ItemKey, also: readonly string[] = []): Promise<string[]> {
-  const out = new Map<string, string>();
-  const add = (login: string | null | undefined): void => {
-    if (!login || login === AUTO_RULE || login === "autocraft") return;
-    const key = login.toLowerCase();
-    if (!out.has(key)) out.set(key, login);
-  };
-  const row = await loadItemRow(db, item);
-  add(row?.started?.login);
-  add(row?.approved?.login);
-  const convs = await loadConversationsOfItem(db, item.repo, item.number);
-  const messages = await loadMessages(db, convs.map((c) => c.id));
-  for (const list of messages.values()) for (const m of list) if (m.kind === "said") add(m.author);
-  // A note makes its writer and the people it names participants when they have write access: a note can name anyone.
-  for (const login of await noteParticipants(db, item)) add(login);
-  // People the question names beside the item's own (a needed-by question's dependants' starters and approvers) see it only
-  // when they may answer it: write access to this repo.
-  for (const login of await withWriteAccess(db, item.repo, also)) add(login);
-  return [...out.values()];
+  return (await inboxesOf(db, [item], also)).get(itemRef(item)) ?? [];
+}
+
+/**
+ * inboxOf of several items, by `repo#number`, in two waves whatever their number: the items' rows, conversations and note rows, then
+ * the messages and the access the note writers and `also` need (`also` applies to each item, in its repo).
+ */
+export async function inboxesOf(db: Db, items: readonly ItemKey[], also: readonly string[] = []): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!items.length) return out;
+  const pairs = items.map((i): [string, number] => [i.repo, i.number]);
+  const [rows, convs, notes] = await db.together(() => Promise.all([loadItemRows(db, [...items]), conversationsOfItems(db, pairs), noteLoginsOfItems(db, pairs)]));
+  const convIds = [...convs.values()].flat().map((c) => c.id);
+
+  // Who may write to each item's repo is decided for the note writers and recipients and for `also`, lowercased, one read of each.
+  const access = new Map<string, { login: string; repo: string }>();
+  const want = (login: string, repo: string): void => { access.set(permKey(login.toLowerCase(), repo), { login: login.toLowerCase(), repo }); };
+  for (const item of items) {
+    for (const n of notes.get(itemRef(item)) ?? []) { want(n.from, item.repo); want(n.to, item.repo); }
+    for (const login of also) want(login, item.repo);
+  }
+  const logins = [...new Set([...access.values()].map((a) => a.login))];
+  const [messages, users, perms] = await db.together(() => Promise.all([loadMessages(db, convIds), loadAccess(db, logins), loadPermissions(db, [...access.values()])]));
+  const writes = (repo: string, login: string): boolean => grantsWrite(users, perms, repo, login.toLowerCase());
+
+  for (const item of items) {
+    const who = new Map<string, string>();
+    const add = (login: string | null | undefined): void => {
+      if (!login || login === AUTO_RULE || login === "autocraft") return;
+      const key = login.toLowerCase();
+      if (!who.has(key)) who.set(key, login);
+    };
+    const row = rows.get(itemRef(item));
+    add(row?.started?.login);
+    add(row?.approved?.login);
+    for (const c of convs.get(itemRef(item)) ?? []) for (const m of messages.get(c.id) ?? []) if (m.kind === "said") add(m.author);
+    // A note makes its writer and the people it names participants when they have write access: a note can name anyone.
+    for (const n of notes.get(itemRef(item)) ?? []) for (const login of [n.from, n.to]) if (writes(item.repo, login)) add(users.get(login.toLowerCase())!.login);
+    // People the question names beside the item's own (a needed-by question's dependants' starters and approvers) see it only
+    // when they may answer it: write access to this repo.
+    for (const login of also) if (writes(item.repo, login)) add(users.get(login.toLowerCase())!.login);
+    out.set(itemRef(item), [...who.values()]);
+  }
+  return out;
 }
