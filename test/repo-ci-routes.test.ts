@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ciRerunRoute, setCiRoute, setCiScriptsRoute, setToolchainRoute } from "../src/dash/api/admin.ts";
+import { rerunCi, RERUN_COOLDOWN_MS } from "../src/autoci/index.ts";
 import { createEnv } from "../src/build/envs.ts";
+import { createTask } from "../src/build/tasks.ts";
+import { insertCiRun, loadTasks } from "../src/data/build/index.ts";
 import { listAuditPage } from "../src/data/control/index.ts";
 import { connectDb } from "./helpers/raw-db.ts";
 import { putRepos } from "./helpers/repos.ts";
@@ -79,4 +82,16 @@ test("a CI rerun is refused to a reader without write access, and names what it 
   assert.equal(unknown?.status, 400);
   assert.match(unknown!.message, /is not a pull request AutoCraft knows/);
   assert.equal((await refusal(ciRerunRoute(db, as("maintainer", true, { target: "app" }))))?.status, 400, "a target names a pull request or the default branch");
+});
+
+test("a rerun of a running run is refused while its task started under a minute ago, and allowed after", async () => {
+  const db = await instance();
+  const taskId = await createTask(db, { step: "ci", repo: "app", headSha: "abcdef0123456789abcdef0123456789abcdef01", plan: [{ name: "test", cmd: ["true"], network: "none", timeoutSec: 60 }] });
+  await insertCiRun(db, { repo: "app", number: 0, head: "abcdef0123456789abcdef0123456789abcdef01", taskId, at: T });
+  const queuedAt = Date.parse((await loadTasks(db, [taskId])).get(taskId)!.queuedAt);
+  const t = { repo: "app", number: 0, head: "abcdef0123456789abcdef0123456789abcdef01" };
+  const soon = await rerunCi(db, t, "fred", new Date(queuedAt + 1000).toISOString());
+  assert.ok("refused" in soon && /try again/.test(soon.refused), "a second rerun right away is refused");
+  const later = await rerunCi(db, t, "fred", new Date(queuedAt + RERUN_COOLDOWN_MS + 1000).toISOString());
+  assert.ok(!("refused" in later), "a rerun after the cooldown goes ahead");
 });

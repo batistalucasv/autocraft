@@ -49,7 +49,8 @@ export function ciPlanWith(tc: Pick<ToolchainChoice, "toolchain" | "scripts">, s
 
 /** The script names a repo's package.json defines on its default branch (GitHub's default when no ref is given). Throws CiError when there is none or GitHub cannot be asked now. */
 export async function defaultBranchScripts(repo: string): Promise<ReadonlySet<string>> {
-  const r = await gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${slugOf(repo)}/contents/package.json`]);
+  // A dashboard request waits for this, so it gives up after 15 s and says to try again (the default is 120 s).
+  const r = await gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${slugOf(repo)}/contents/package.json`], undefined, 15_000);
   if (r.code !== 0) {
     if (/\b404\b|Not Found/i.test(r.err)) throw new CiError(`${shownRepo(repo)} has no package.json on its default branch, so it has no scripts to run`);
     throw new CiError(`${shownRepo(repo)}'s default-branch package.json could not be read now; try again`);

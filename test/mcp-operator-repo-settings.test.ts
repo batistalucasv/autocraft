@@ -49,3 +49,12 @@ test("a maintainer with write access sets the repo's CI and toolchain; without w
   assert.equal(rerun.result.isError, true);
   assert.match(rerun.result.content[0]!.text, /only an operator, or a maintainer with write access/);
 });
+
+test("list_repos gives a writer each repo's toolchain and the toolchains set_repo_toolchain takes; a reader gets neither", async () => {
+  const writer = await call(env("mia", "maintainer", true), "list_repos", {});
+  assert.equal(writer.result.isError, undefined);
+  assert.match(writer.result.content[0]!.text, /"toolchainSource"/);
+  assert.match(writer.result.content[0]!.text, /Toolchains set_repo_toolchain accepts: /);
+  const reader = await call(env("vic", "maintainer", false), "list_repos", {});
+  assert.doesNotMatch(reader.result.content[0]!.text, /toolchain/);
+});

@@ -70,6 +70,15 @@ const STEP_LOG_BYTES = 60_000;
 const ACTOR = "autocraft-ci";
 
 const short = (sha: string): string => sha.slice(0, 7);
+
+/** How long a running run's task must have been started before a rerun cancels it: a rerun inside this window is refused. */
+export const RERUN_COOLDOWN_MS = 60_000;
+
+/** writtenRepoOf, but an unknown repo is a CiError (a 400), not a plain Error. */
+const writtenRepoOrCi = (written: string): string => {
+  try { return writtenRepoOf(written); } catch (e) { throw new CiError((e as Error).message); }
+};
+
 const clip = (s: string, n = 300): string => { const one = s.replace(/\s+/g, " ").trim(); return one.length > n ? `${one.slice(0, n - 1)}…` : one; };
 
 // ---- the setting -----------------------------------------------------------------------------------------------------------
@@ -561,6 +570,9 @@ export async function rerunCi(db: Db, t: Target, by: string, now = new Date().to
   if (!run) return { refused: `${where} has no ${CI_CHECK_NAME} run at ${short(t.head)}` };
   if (run.state === "active" && run.taskId === null) return { id: run.id };
   if (run.state === "active") {
+    const task = (await loadTasks(db, [run.taskId!])).get(run.taskId!);
+    const since = Date.parse(task?.startedAt ?? task?.queuedAt ?? now);
+    if (task && Date.parse(now) - since < RERUN_COOLDOWN_MS) return { refused: `${where}'s ${CI_CHECK_NAME} run was just started; try again in a minute` };
     // Only while the run is as read: the pass may have ended it with that task meanwhile, and then the restart below applies next time.
     if (!(await updateCiRun(db, run.id, { taskId: null, attempts: 0 }, run))) return { refused: `the ${CI_CHECK_NAME} run at ${short(t.head)} changed meanwhile; try again` };
     await cancelTasks(db, { ids: [run.taskId!] }, by, () => `Rerun: ${CI_CHECK_NAME} runs this head again.`);
@@ -576,14 +588,14 @@ export async function rerunCi(db: Db, t: Target, by: string, now = new Date().to
 export async function rerunTargetOf(db: Db, spec: string): Promise<Target> {
   const pr = /^([^#@\s]+)#(\d+)$/.exec(spec);
   if (pr) {
-    const key = { repo: writtenRepoOf(pr[1]!), number: Number(pr[2]) };
+    const key = { repo: writtenRepoOrCi(pr[1]!), number: Number(pr[2]) };
     const item = (await loadItems(db, [key], "pr")).get(`${key.repo}#${key.number}`);
     if (!item?.head_oid) throw new CiError(`${spec} is not a pull request AutoCraft knows`);
     return { ...key, head: item.head_oid };
   }
   const main = /^([^#@\s]+)@default$/.exec(spec);
   if (!main) throw new CiError(`a rerun target is repo#number or repo@default, not ${spec}`);
-  const repo = writtenRepoOf(main[1]!);
+  const repo = writtenRepoOrCi(main[1]!);
   const head = (await loadLatestMainHeads(db, [repo])).get(repo)?.head_sha;
   if (!head) throw new CiError(`${main[1]}'s default-branch head is not read yet`);
   return { repo, number: 0, head };

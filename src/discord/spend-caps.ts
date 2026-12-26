@@ -10,6 +10,9 @@ export type SpendCapsPatch = Partial<SpendCaps>;
 /** The most reviews a day the reader honours (src/data/control/settings.ts discordReviewsPerDay); above it the reader keeps its default. */
 export const REVIEWS_PER_DAY_MAX = 1000;
 
+/** The most dollars a day a cap may name: a sanity ceiling that catches a typo such as 1e9, not a policy. */
+export const USD_PER_DAY_MAX = 1000;
+
 /** A value the caps refuse, with the reason the caller can show. */
 export class SpendCapError extends Error {}
 
@@ -22,11 +25,11 @@ export async function spendCaps(db: Db): Promise<SpendCaps> {
 }
 
 const usd = (v: unknown, what: string): number => {
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new SpendCapError(`${what} must be a dollar amount of zero or more`);
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > USD_PER_DAY_MAX) throw new SpendCapError(`${what} must be a dollar amount from 0 to ${USD_PER_DAY_MAX}`);
   return v;
 };
 
-/** Checks the caps a request sets: each given one is a non-negative dollar amount (`issueDailyUsd`, `signalDailyUsd`) or a whole number of reviews from 0 to REVIEWS_PER_DAY_MAX. */
+/** Checks the caps a request sets: each given one is a dollar amount from 0 to USD_PER_DAY_MAX (`issueDailyUsd`, `signalDailyUsd`) or a whole number of reviews from 0 to REVIEWS_PER_DAY_MAX. */
 export function spendCapsPatch(v: { issueDailyUsd?: unknown; signalDailyUsd?: unknown; reviewsPerDay?: unknown }): SpendCapsPatch {
   const out: SpendCapsPatch = {};
   if (v.issueDailyUsd !== undefined) out.issueDailyUsd = usd(v.issueDailyUsd, "issueDailyUsd");

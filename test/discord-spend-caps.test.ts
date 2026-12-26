@@ -49,6 +49,7 @@ test("only operators set or read the caps", async () => {
 test("a negative or non-numeric dollar cap, a reviews count out of range and an empty body are refused", async () => {
   const db = await connectDb(":memory:");
   assert.equal(await refusal(putSpendCaps(db, as("operator", { issueDailyUsd: -0.01 }))), 400);
+  assert.equal(await refusal(putSpendCaps(db, as("operator", { signalDailyUsd: 1e9 }))), 400, "a dollar typo above the ceiling is refused");
   assert.equal(await refusal(putSpendCaps(db, as("operator", { signalDailyUsd: "1" }))), 400);
   assert.equal(await refusal(putSpendCaps(db, as("operator", { reviewsPerDay: 1.5 }))), 400);
   assert.equal(await refusal(putSpendCaps(db, as("operator", { reviewsPerDay: -1 }))), 400);

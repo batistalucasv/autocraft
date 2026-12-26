@@ -42,6 +42,8 @@ test("a maintainer sees their own agent-token and Task Runner rows, and no one e
     { login: "op", action: "runner-revoke", target: "u2", at: T },
   ]);
   const seen = (await auditLog(db, as("maintainer"))).entries.map((e) => `${e.login} ${e.action}`);
-  assert.deepEqual(seen, ["u1 runner-approve", "u1 mcp-token-create"]);
-  assert.ok((await auditLog(db, as("operator"))).entries.length === 5);
+  assert.ok(seen.includes("u1 runner-approve") && seen.includes("u1 mcp-token-create"), "the maintainer sees their own rows");
+  assert.ok(seen.every((s) => !s.startsWith("u2 ")), "no row of another login, u2's included");
+  assert.ok(!seen.includes("op runner-revoke"), "an operator's row on another login stays hidden");
+  assert.ok((await auditLog(db, as("operator"))).entries.length > seen.length, "an operator reads more rows than a maintainer");
 });

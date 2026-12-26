@@ -79,6 +79,7 @@ import * as runnersApi from "../api/runners.ts";
 import { semanticSearch, SEMANTIC_QUERY_MAX } from "../api/similar.ts";
 import type { VectorIndex } from "../../embed/vectors.ts";
 import { BUILD_FEATURES } from "../../build/features.ts";
+import { availableToolchains, repoToolchains } from "../../build/toolchain-choice.ts";
 import type { PromptDiffLine, PromptRevisionInfo, PromptSaveReply } from "../../../web/src/api/types.ts";
 
 export const MCP_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -279,7 +280,7 @@ const FORMAT = { type: "string", enum: ["text", "json"], description: "text (def
 export const TOOLS = [
   {
     name: "list_repos",
-    description: "The tracked repositories you can see, each with its six switches (enabled: off, AutoCraft starts and writes nothing there; train: the merge train, off, nothing lands there and merge commands are refused; review, fix, merge, mainfix: on means AutoCraft does that kind of work on items nobody started; off means only what people start runs there). For operators and maintainers also the Repositories page's settings: who approved Fix red main, the optional checks (exact names or prefixes ending in *) and the check names seen with each workflow's <workflow> / * prefix, the build features that are on, who switched the merge train off and why, and whether your user may change them.",
+    description: "The tracked repositories you can see, each with its six switches (enabled: off, AutoCraft starts and writes nothing there; train: the merge train, off, nothing lands there and merge commands are refused; review, fix, merge, mainfix: on means AutoCraft does that kind of work on items nobody started; off means only what people start runs there). For operators and maintainers also the Repositories page's settings: who approved Fix red main, the optional checks (exact names or prefixes ending in *) and the check names seen with each workflow's <workflow> / * prefix, the build features that are on, the toolchain each repository builds in and the toolchains set_repo_toolchain accepts, who switched the merge train off and why, and whether your user may change them.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     annotations: { readOnlyHint: true },
   },
@@ -569,7 +570,7 @@ export const REPO_CONTROL_TOOLS = [
   },
   {
     name: "set_repo_toolchain",
-    description: "Sets a repository's toolchain override, the image its builds run in: a toolchain some enabled build environment has an image for (list_repos and envs show them), or auto to use the detected one again. Audited as repo-toolchain. Operators, and maintainers with write access to the repository.",
+    description: "Sets a repository's toolchain override, the image its builds run in: a toolchain some enabled build environment has an image for (list_repos shows them for operators and maintainers with write access; a refusal lists them too), or auto to use the detected one again. Audited as repo-toolchain. Operators, and maintainers with write access to the repository.",
     inputSchema: { type: "object", additionalProperties: false, required: ["repo", "toolchain"], properties: { repo: { type: "string", description: REPO_HELP }, toolchain: { type: "string", description: "A registered toolchain name, e.g. node-24 or rust-stable, or auto." } } },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -750,7 +751,7 @@ export const ACCESS_LIMIT_TOOLS = [
   },
   {
     name: "set_discord_spend_caps",
-    description: "Operators only. Sets the Discord spend caps, as the operators' Discord settings do: issue_daily_usd (dollars a day that new-issue drafts from Discord may spend; default 2), signal_daily_usd (dollars a day of attention-signal checks; default 1) and reviews_per_day (reviews one person may start from a review channel in 24 hours, 0 to 1000; default 20). Give any of them; each must be zero or more. Returns the caps now. Audited as discord-spend-caps, with via mcp.",
+    description: "Operators only. Sets the Discord spend caps, as the operators' Discord settings do: issue_daily_usd (dollars a day that new-issue drafts from Discord may spend; default 2), signal_daily_usd (dollars a day of attention-signal checks; default 1) and reviews_per_day (reviews one person may start from a review channel in 24 hours, 0 to 1000; default 20). Give any of them; each dollar amount must be from 0 to 1000. Returns the caps now. Audited as discord-spend-caps, with via mcp.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: {
@@ -1080,23 +1081,27 @@ async function listRepos(env: McpEnv): Promise<ToolResult> {
   const on = (repo: string): boolean => sw.get(repo)?.on ?? false;
   const req = reqOf(user);
   if (!await isWriter(env.db, req)) return show(`${repos.length} repositories. Use list_merge_queue with a repo to see its merge order, or my_items for your own.`, "repositories", repos.map((repo) => ({ repo: shownRepo(repo), on: on(repo), switches: adm.switchesOf(sw.get(repo)) })));
-  // A writer reads the Repositories page's settings of the repos it holds them on, with who switched each one's merge train off.
-  const [settings, trips, merge] = await Promise.all([adm.allRepos(env.db, req), loadTrips(env.db, { keys: repos.map((r) => `merge:${r}`) }), mergeSettingsOf(env.db, repos)]);
+  // A writer reads the Repositories page's settings of the repos it holds them on, with who switched each one's merge train off, and the toolchains set_repo_toolchain takes.
+  const [settings, trips, merge, have] = await Promise.all([adm.allRepos(env.db, req), loadTrips(env.db, { keys: repos.map((r) => `merge:${r}`) }), mergeSettingsOf(env.db, repos), availableToolchains(env.db)]);
+  const chosen = await repoToolchains(env.db, repos, have);
   const byName = new Map(settings.map((r) => [r.name, r]));
   const rows = repos.map((repo) => {
     const r = byName.get(repo);
-    if (!r) return { repo: shownRepo(repo), on: on(repo), switches: adm.switchesOf(sw.get(repo)) };
+    const tc = { toolchain: chosen.get(repo)?.toolchain ?? null, toolchainSource: chosen.get(repo)?.source ?? null };
+    if (!r) return { repo: shownRepo(repo), on: on(repo), switches: adm.switchesOf(sw.get(repo)), ...tc };
     const trip = trips.get(`merge:${repo}`);
     return {
       repo: shownRepo(repo), on: on(repo), switches: adm.switchesOf(sw.get(repo)), mayManage: r.canManage,
       fixRedMain: r.mainFixing?.approved ? { by: r.mainFixing.approvedBy, at: r.mainFixing.approvedAt } : null,
       optionalChecks: r.optionalChecks ?? [], seenChecks: r.seenChecks ?? [],
       buildFeatures: (r.buildFeatures ?? []).filter((f) => f.on).map((f) => f.feature),
+      ...tc,
       merge: merge.get(repo) ?? null,
       ...(trip && { mergeTrainOff: { by: pulledBy(trip) ?? "AutoCraft", reason: trip.reason, since: trip.trippedAt, until: trip.expiresAt } }),
     };
   });
-  return show(`${rows.length} repositories with their settings (merge: the merge train's settings, dry run and merge check). mayManage: your user may change them (set_repo_switch, set_fix_red_main, set_optional_check, set_trusted_user, set_build_feature, set_merge_settings, set_merge_dry_run, set_merge_check, resume_breaker).`, "repositories", rows);
+  const toolchains = [...have].sort().join(", ") || "none";
+  return show(`${rows.length} repositories with their settings (merge: the merge train's settings, dry run and merge check; toolchain: the image its builds run in, toolchainSource: setting, detected or default). mayManage: your user may change them (set_repo_switch, set_fix_red_main, set_optional_check, set_trusted_user, set_build_feature, set_merge_settings, set_merge_dry_run, set_merge_check, resume_breaker, set_repo_toolchain). Toolchains set_repo_toolchain accepts: ${toolchains}.`, "repositories", rows);
 }
 
 /** The refusal of the command tool, naming where the calling credential's switch is on the Connect page. */
