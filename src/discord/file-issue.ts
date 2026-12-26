@@ -1,7 +1,7 @@
 // Filing a drafted issue from Discord under the person's own GitHub account: the reporter sign-in, the junk check and
 // the limits. The Discord flow (src/discord/issue-new.ts) calls fileIssue() when the person presses File it.
 // The reporter's token set is kept by src/discord/reporter.ts; the sign-in routes are src/dash/server/reporter-signin.ts.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { jevAvailable } from "../agents/jev.ts";
 import { runModelStep, type ClaudeStep, type JevStep } from "../agents/step.ts";
 import { envVar } from "../env.ts";
@@ -139,13 +139,15 @@ export const ALREADY_FILING = "This draft is already being filed.";
  */
 async function heldFiling<T extends { status: string }>(db: Db, req: { reporter: string; repo: string; title: string; body: string }, destination: string, run: () => Promise<T>): Promise<T | { status: "refused"; reason: string }> {
   const draft = createHash("sha256").update(JSON.stringify([req.reporter, req.repo.toLowerCase(), req.title, req.body])).digest("hex");
+  const token = randomUUID();
   const now = Date.now();
-  const held = await holdFiling(db, { draft, repo: destination.toLowerCase(), nowIso: new Date(now).toISOString(), untilIso: new Date(now + FILING_HOLD_MS).toISOString() });
+  const held = await holdFiling(db, { draft, repo: destination.toLowerCase(), token, nowIso: new Date(now).toISOString(), untilIso: new Date(now + FILING_HOLD_MS).toISOString() });
   if (!held) return { status: "refused", reason: ALREADY_FILING };
   try {
     return await run();
   } finally {
-    await releaseFilingHold(db, draft);
+    // A release that fails leaves the row to lapse on its own (FILING_HOLD_MS); the filing's answer stands and the error does not replace it.
+    await releaseFilingHold(db, draft, token).catch(() => {});
   }
 }
 

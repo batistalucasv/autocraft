@@ -76,22 +76,25 @@ export const FILING_HOLD_MS = 10 * 60_000;
 
 /**
  * Holds a filing: one write that drops the lapsed holds, then inserts the draft's row for `repo`, the destination the draft was checked
- * against (lowercase). False when the same draft already holds, so the second press files nothing. Durable: a removal from any process
- * sees the row.
+ * against (lowercase), under `token`, the id of this hold. False when the same draft already holds, so the second press files nothing.
+ * Durable: a removal from any process sees the row.
  */
-export async function holdFiling(db: Db, h: { draft: string; repo: string; nowIso: string; untilIso: string }): Promise<boolean> {
+export async function holdFiling(db: Db, h: { draft: string; repo: string; token: string; nowIso: string; untilIso: string }): Promise<boolean> {
   const q = queryDb(db);
   return await db.write(async () => {
     await q.run(q.k.deleteFrom("main.discord_filing_holds").where("until", "<=", h.nowIso));
-    const r = await q.run(q.k.insertInto("main.discord_filing_holds").values({ draft: h.draft, repo: h.repo, until: h.untilIso }).onConflict((oc) => oc.column("draft").doNothing()));
+    const r = await q.run(q.k.insertInto("main.discord_filing_holds").values({ draft: h.draft, repo: h.repo, token: h.token, until: h.untilIso }).onConflict((oc) => oc.column("draft").doNothing()));
     return Number(r.changes) > 0;
   });
 }
 
-/** Ends a filing's hold, when the filing ends. */
-export async function releaseFilingHold(db: Db, draft: string): Promise<void> {
+/**
+ * Ends a filing's hold, when the filing ends. Only the row of `token` is deleted: a hold that lapsed and was taken again by another
+ * filing of the same draft carries that filing's token, so this does not release it.
+ */
+export async function releaseFilingHold(db: Db, draft: string, token: string): Promise<void> {
   const q = queryDb(db);
-  await q.run(q.k.deleteFrom("main.discord_filing_holds").where("draft", "=", draft));
+  await q.run(q.k.deleteFrom("main.discord_filing_holds").where("draft", "=", draft).where("token", "=", token));
 }
 
 /**
