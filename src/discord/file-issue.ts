@@ -1,6 +1,7 @@
 // Filing a drafted issue from Discord under the person's own GitHub account: the reporter sign-in, the junk check and
 // the limits. The Discord flow (src/discord/issue-new.ts) calls fileIssue() when the person presses File it.
 // The reporter's token set is kept by src/discord/reporter.ts; the sign-in routes are src/dash/server/reporter-signin.ts.
+import { createHash } from "node:crypto";
 import { jevAvailable } from "../agents/jev.ts";
 import { runModelStep, type ClaudeStep, type JevStep } from "../agents/step.ts";
 import { envVar } from "../env.ts";
@@ -12,7 +13,6 @@ import { createBotIssue, createReporterIssue, IssueError, labelBotIssue, labelRe
 import { githubIdentity } from "../github/identity.ts";
 import { guardBotFiling } from "../github/guard.ts";
 import { botRepo } from "./filing-repos.ts";
-import { holdDraft, holdRepo } from "./filing-holds.ts";
 import { appChildEnv } from "../github/install-token.ts";
 import { openAppKeys } from "../github/app-keys.ts";
 import { jevRequestOf } from "../prompts/index.ts";
@@ -21,7 +21,7 @@ import { jevJunk, junkBand, junkState, parseJunk, type JunkAsk } from "./junk-as
 import { failReporter, forgetReporterRow, newReporterState, reporterToken } from "./reporter.ts";
 import type { Db } from "../db/index.ts";
 import { countAudit } from "../data/control/index.ts";
-import { filingRefusal, loadFilingCounts, releaseFiling, reserveFiling, setFiledNumber, setFoundNumber } from "../data/discord/index.ts";
+import { filingRefusal, FILING_HOLD_MS, holdFiling, loadFilingCounts, releaseFiling, releaseFilingHold, reserveFiling, setFiledNumber, setFoundNumber } from "../data/discord/index.ts";
 import { removeRunTexts } from "../data/inference/index.ts";
 import { BOT_FILED_MARK, DISCORD_TAKE_WAIT_MS } from "./limits.ts";
 
@@ -132,23 +132,27 @@ const recordFiled = async (db: Db, s: { slot: number; repo: string; login: strin
 /** Refused while the same draft is already being filed by a press of this person: the second press files nothing. */
 export const ALREADY_FILING = "This draft is already being filed.";
 
-/** The draft and the repo are held for the whole filing (filing-holds.ts), so a second press of the same draft is refused and the repo cannot leave the list under it. */
-async function heldFiling<T extends { status: string }>(req: { reporter: string; repo: string; title: string; body: string }, destination: string, run: () => Promise<T>): Promise<T | { status: "refused"; reason: string }> {
-  const draft = holdDraft(req.reporter, req.repo, req.title, req.body);
-  if (!draft) return { status: "refused", reason: ALREADY_FILING };
-  const repo = holdRepo(destination);
+/**
+ * The draft and its destination are held in the database for the whole filing (discord_filing_holds), so a second press of the same draft
+ * is refused and the destination cannot leave the list under it, from any process. A filing that crashed lapses its hold after
+ * FILING_HOLD_MS. Draft text is hashed; it is not kept.
+ */
+async function heldFiling<T extends { status: string }>(db: Db, req: { reporter: string; repo: string; title: string; body: string }, destination: string, run: () => Promise<T>): Promise<T | { status: "refused"; reason: string }> {
+  const draft = createHash("sha256").update(JSON.stringify([req.reporter, req.repo.toLowerCase(), req.title, req.body])).digest("hex");
+  const now = Date.now();
+  const held = await holdFiling(db, { draft, repo: destination.toLowerCase(), nowIso: new Date(now).toISOString(), untilIso: new Date(now + FILING_HOLD_MS).toISOString() });
+  if (!held) return { status: "refused", reason: ALREADY_FILING };
   try {
     return await run();
   } finally {
-    repo();
-    draft();
+    await releaseFilingHold(db, draft);
   }
 }
 
 export async function fileIssue(deps: FileDeps, req: FileRequest, hooks: FileHooks = {}): Promise<FileResult> {
   const title = req.title.replace(/\s+/g, " ").trim();
   const body = req.body.trim();
-  return await heldFiling({ reporter: req.reporter, repo: req.repo, title, body }, req.repo, () => fileIssueHeld(deps, req, hooks));
+  return await heldFiling(deps.db, { reporter: req.reporter, repo: req.repo, title, body }, req.repo, () => fileIssueHeld(deps, req, hooks));
 }
 
 async function fileIssueHeld(deps: FileDeps, req: FileRequest, hooks: FileHooks): Promise<FileResult> {
@@ -261,7 +265,7 @@ export async function fileAsBot(deps: FileDeps, req: BotRequest, hooks: Pick<Fil
   const body = req.body.trim();
   if (!title || !body) return { status: "refused", reason: "The title and the description must not be empty." };
   if (title.length > TITLE_MAX) return { status: "refused", reason: "The title is too long." };
-  return await heldFiling({ reporter: req.reporter, repo: req.repo, title, body }, req.destination, () => fileAsBotHeld(deps, req, hooks, title, body));
+  return await heldFiling(deps.db, { reporter: req.reporter, repo: req.repo, title, body }, req.destination, () => fileAsBotHeld(deps, req, hooks, title, body));
 }
 
 async function fileAsBotHeld(deps: FileDeps, req: BotRequest, hooks: Pick<FileHooks, "exec" | "now" | "judge"> & { mint?: (owner: string, repo: string) => Promise<string> }, title: string, body: string): Promise<BotResult> {

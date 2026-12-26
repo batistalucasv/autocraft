@@ -186,4 +186,15 @@ describe("filing holds", () => {
     assert.equal((await first).status, "filed");
     assert.equal(creates.length, 1, "one issue was created");
   });
+
+  test("a hold is kept in the database: a removal refuses it whatever process wrote it, and a lapsed one holds nothing", async () => {
+    await saveFilingRepo(db, { owner: "example-studio", name: "reed", by: "op", at: new Date().toISOString(), audit: { mode: "submit" } });
+    // A filing another process runs: its row is in the database, and this process's memory knows nothing of it.
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await db.run(db.k.insertInto("discord_filing_holds").values({ draft: "other-process", repo: "example-studio/reed", until: later }));
+    await assert.rejects(removeFilingRepo(db, "op", "example-studio/reed"), FilingRepoError, "a filing held in the database refuses the removal");
+    // A filing that crashed: its hold has lapsed, so it holds nothing.
+    await db.run(db.k.updateTable("discord_filing_holds").set({ until: new Date(Date.now() - 1000).toISOString() }).where("draft", "=", "other-process"));
+    assert.equal(await removeFilingRepo(db, "op", "example-studio/reed"), true, "a lapsed hold does not block the removal");
+  });
 });
