@@ -12,7 +12,7 @@ import { queryDb } from "../src/db/query-db.ts";
 import { handleMcp, type McpEnv } from "../src/dash/mcp/index.ts";
 import { AUTO_ASSIGN_RESTORED_AUDIT, decisionAssigneeOf, decisionAssigneesOf, lapsedAssigneesOf, setDecisionAssignee } from "../src/item/autoassign.ts";
 import type { Ask } from "../src/item/contract.ts";
-import { answer, applyLapsedRestores, ask, inboxOf, planLapsedRestores, RESTORE_PER_SWEEP, restoreLapsedDecisions, withdraw } from "../src/item/questions.ts";
+import { answer, applyLapsedRestores, ask, inboxOf, planLapsedRestores, RESTORE_PER_SWEEP, RESTORE_TRIES, restoreLapsedDecisions, withdraw, type RestoreOptions } from "../src/item/questions.ts";
 import { reassignDecision } from "../src/item/reassign.ts";
 import { T0, world, type World } from "./world-db.ts";
 
@@ -482,9 +482,10 @@ test("a legacy decision goes back to the item's normal inbox as it is when resto
   assert.deepEqual([...(await loadQuestion(w.db, legacy.id))?.inbox ?? []].sort(), [...fresh].sort());
 });
 
-test("the restore reads the same whatever the number of decisions it moves back, so its reads are not one per decision", async () => {
-  // A legacy decision is the costly case (its item's normal inbox is read). Counted with db.meter: statements (a Postgres round trip
-  // is at most one per statement, and a wave's statements share one), so the reads must not grow with the batch.
+test("the restore's statements do not grow with the decisions it moves back, nor with the candidates it leaves", async () => {
+  // A legacy decision is the costly case (its item's normal inbox is read). Counted with db.meter: statements (on Postgres a round trip
+  // is at most one per statement, and a wave's statements share one), so the restore must cost the same at one decision, at a batch
+  // and at a hundred candidates, of which the plan takes RESTORE_PER_SWEEP.
   const measure = async (n: number) => {
     const w = (current = await (await world()).repo());
     await people(w);
@@ -499,12 +500,84 @@ test("the restore reads the same whatever the number of decisions it moves back,
     const apply = await w.db.meter(() => w.db.write(() => applyLapsedRestores(w.db, plan.value, LATER)));
     w.close();
     current = null;
-    return { planned: plan.value.length, moved: apply.value.length, plan: plan.stats.statements, writeReads: apply.stats.statements - apply.value.length };
+    return { planned: plan.value.length, moved: apply.value.length, plan: plan.stats.statements, apply: apply.stats.statements };
   };
   const one = await measure(1);
   const batch = await measure(RESTORE_PER_SWEEP);
+  const many = await measure(100);
   assert.equal(one.planned, 1);
   assert.equal(batch.moved, RESTORE_PER_SWEEP, "every decision in the batch is moved back");
-  assert.ok(batch.plan <= one.plan, "the read of the plan does not grow with the decisions");
-  assert.ok(batch.writeReads <= one.writeReads, "the write's reads (all but one statement per move and the audit) do not grow with the decisions");
+  assert.equal(many.planned, RESTORE_PER_SWEEP, "a hundred candidates are planned RESTORE_PER_SWEEP at a time");
+  assert.equal(many.moved, RESTORE_PER_SWEEP);
+  assert.ok(batch.plan <= one.plan && many.plan <= batch.plan, "the read of the plan does not grow with the candidates");
+  assert.ok(batch.apply <= one.apply && many.apply <= batch.apply, "the write (its reads, one compare-and-set, one audit) does not grow with the decisions");
 });
+
+// The move is a compare-and-set against the decision as the restore read it. Another write can land between that read and the set, so
+// a move that loses is read again and tried once more, and one that keeps losing is left as it is. Each case runs through the restore
+// given its plan and through the sweep that plans it itself.
+async function restoreWith(w: World, viaSweep: boolean, racing: RestoreOptions["racing"]): Promise<{ question: number; to: string[] }[]> {
+  if (viaSweep) return await w.db.write(() => restoreLapsedDecisions(w.db, EVEN_LATER, { racing }));
+  const plan = await planLapsedRestores(w.db);
+  return await w.db.write(() => applyLapsedRestores(w.db, plan, EVEN_LATER, { racing }));
+}
+
+/** A lee-held decision on app#1 (shown to ann and mia when asked), with lee now lapsed: the case the restore moves back. */
+async function lapsedHeld(): Promise<{ w: World; on: { id: number } }> {
+  const w = (current = await (await world()).repo());
+  await people(w);
+  await w.db.write(() => setDecisionAssignee(w.db, "root", "app", "lee"));
+  const on = await w.db.write(() => ask(w.db, ITEM, askSpec(["ann", "mia"]), AT));
+  await setPermission(w, { lee: "read" });
+  return { w, on };
+}
+
+for (const viaSweep of [false, true]) {
+  const path = viaSweep ? "the sweep" : "the restore given its plan";
+
+  test(`a move that loses its compare-and-set is read again and lands on the normal inbox it has then (${path})`, async () => {
+    const { w, on } = await lapsedHeld();
+    const q = queryDb(w.db);
+    const seen: number[] = [];
+    const moved = await restoreWith(w, viaSweep, async (attempt) => {
+      seen.push(attempt);
+      // Another write, between this try's read and its compare-and-set, changes the normal inbox the decision goes back to.
+      if (attempt === 1) await q.run(q.k.updateTable("main.questions").set({ normal_inbox: JSON.stringify(["mia"]) }).where("id", "=", on.id));
+    });
+    assert.deepEqual(seen, [1, 2], "the first try lost; the second read the decision again and moved it");
+    assert.deepEqual(moved.map((m) => [m.question, m.to]), [[on.id, ["mia"]]], "it goes to the normal inbox as it is when read again, not as it was");
+    assert.deepEqual((await loadQuestion(w.db, on.id))?.inbox, ["mia"]);
+    assert.equal((await listAudit(w.db, { actions: [AUTO_ASSIGN_RESTORED_AUDIT] })).length, 1, "audited once, by the try that landed");
+  });
+
+  test(`a move that loses its compare-and-set on every try is left as it is, and not audited (${path})`, async () => {
+    const { w, on } = await lapsedHeld();
+    const q = queryDb(w.db);
+    const seen: number[] = [];
+    const moved = await restoreWith(w, viaSweep, async (attempt) => {
+      seen.push(attempt);
+      // Another write changes the normal inbox before every try's compare-and-set, so no try can land.
+      await q.run(q.k.updateTable("main.questions").set({ normal_inbox: JSON.stringify([`ann${attempt}`]) }).where("id", "=", on.id));
+    });
+    assert.equal(seen.length, RESTORE_TRIES, "every try is made, then the decision is left");
+    assert.deepEqual(moved, [], "nothing is moved");
+    const now = await loadQuestion(w.db, on.id);
+    assert.deepEqual(now?.inbox, ["lee"], "no stale move is committed: the decision stays with lee");
+    assert.deepEqual(now?.normalInbox, [`ann${RESTORE_TRIES}`], "the other write stands");
+    assert.equal((await listAudit(w.db, { actions: [AUTO_ASSIGN_RESTORED_AUDIT] })).length, 0, "and nothing is audited as restored");
+  });
+
+  test(`a move that loses its compare-and-set to a reassignment is not retried (${path})`, async () => {
+    const { w, on } = await lapsedHeld();
+    const q = queryDb(w.db);
+    const seen: number[] = [];
+    const moved = await restoreWith(w, viaSweep, async (attempt) => {
+      seen.push(attempt);
+      // A maintainer hands the decision to mia (the reassignment clears its normal inbox) before the compare-and-set.
+      await q.run(q.k.updateTable("main.questions").set({ inbox: JSON.stringify(["mia"]), normal_inbox: null }).where("id", "=", on.id));
+    });
+    assert.deepEqual(seen, [1], "a decision that is no longer the one read is not tried again");
+    assert.deepEqual(moved, []);
+    assert.deepEqual((await loadQuestion(w.db, on.id))?.inbox, ["mia"], "the reassignment stands");
+  });
+}

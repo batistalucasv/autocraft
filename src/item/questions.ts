@@ -8,7 +8,7 @@ import { t } from "../i18n/index.ts";
 import { AUTO_RULE, type Ask, type By, type Facts, type ItemKey, type Question } from "./contract.ts";
 import type { Command } from "../commands/contract.ts";
 import { conversationsOfItems, loadMessages } from "../data/chat/index.ts";
-import { answerQuestion, grantsWrite, insertQuestion, loadItemRows, loadQuestion, moveOpenQuestion, noteLoginsOfItems, openQuestionsFor, openQuestionsOfRepos, openQuestionsWithNormalInbox, withdrawQuestion } from "../data/item/index.ts";
+import { answerQuestion, grantsWrite, insertQuestion, loadItemRows, loadQuestion, loadQuestionsByIds, moveOpenQuestions, noteLoginsOfItems, openQuestionsFor, openQuestionsOfRepos, openQuestionsWithNormalInbox, withdrawQuestion, type QuestionMove } from "../data/item/index.ts";
 import { loadAccess, loadPermissions, permKey } from "../data/access/index.ts";
 import { addAudit } from "../data/control/index.ts";
 import { causeHolds } from "./next.ts";
@@ -53,12 +53,30 @@ type Restored = { item: ItemKey; question: number; to: string[] };
  * the current assignee's and still shown to them alone. Each move is audited (`decision-autoassign-restored`) in the same write. Run
  * by the sweep (src/item/sweep.ts). Returns the decisions it moved.
  */
-export async function restoreLapsedDecisions(db: Db, at: string): Promise<Restored[]> {
-  return await applyLapsedRestores(db, await planLapsedRestores(db), at);
+export async function restoreLapsedDecisions(db: Db, at: string, o: RestoreOptions = {}): Promise<Restored[]> {
+  return await applyLapsedRestores(db, await planLapsedRestores(db), at, o);
 }
 
 /** A decision to move back, as it was read. Where it goes is worked out when it is moved (applyLapsedRestores). */
 export type RestorePlan = { q: Question };
+
+/**
+ * Test seam: `racing(attempt)` runs in the write after each attempt's reads and before its compare-and-set, where another write
+ * would land between the two on Postgres. Production passes nothing.
+ */
+export type RestoreOptions = { racing?: (attempt: number) => Promise<void> };
+
+/** The tries a move gets when its compare-and-set loses: each try reads the decision again first. After the last, it is left as it is. */
+export const RESTORE_TRIES = 3;
+
+/**
+ * Whether a decision may be moved back, as it is now: open, shown to one person alone, and either with a normal inbox kept (the
+ * setting routed it) or with that person as the repo's current decision assignee. A decision a maintainer reassigned has no normal
+ * inbox, so it is picked only in the second case.
+ */
+function restoreCandidate(q: Question, assignees: ReadonlyMap<string, string>): boolean {
+  return q.state === "open" && q.inbox.length === 1 && (q.normalInbox !== undefined || sameLogin(q.inbox[0]!, assignees.get(q.item.repo) ?? ""));
+}
 
 /**
  * The read half of restoreLapsedDecisions: the decisions to move back, as they are now, at most RESTORE_PER_SWEEP. Writes nothing, and
@@ -68,37 +86,70 @@ export async function planLapsedRestores(db: Db): Promise<RestorePlan[]> {
   const [assignees, routed] = await db.together(() => Promise.all([decisionAssigneesOf(db), openQuestionsWithNormalInbox(db)]));
   const byId = new Map<number, Question>();
   for (const q of [...routed, ...await openQuestionsOfRepos(db, [...assignees.keys()])]) byId.set(q.id, q);
-  const candidates = [...byId.values()].sort((a, b) => a.id - b.id).filter((q) => q.inbox.length === 1
-    && (q.normalInbox !== undefined || sameLogin(q.inbox[0]!, assignees.get(q.item.repo) ?? "")));
+  const candidates = [...byId.values()].sort((a, b) => a.id - b.id).filter((q) => restoreCandidate(q, assignees));
 
   const lapsed = await lapsedPairsOf(db, candidates.map((q) => ({ login: q.inbox[0]!, repo: q.item.repo })));
   return candidates.filter((q) => lapsed.has(permKey(q.inbox[0]!, q.item.repo))).slice(0, RESTORE_PER_SWEEP).map((q) => ({ q }));
 }
 
+/** A move the restore needs, as it was decided from the rows read in one attempt, with where the decision goes (`to`). */
+type RestoreMove = { q: Question; to: string[]; move: QuestionMove };
+
 /**
- * The write half of restoreLapsedDecisions, in one write. It reads again, in one wave, what each planned move depends on: whether its
- * holder may still not answer, and, for a decision with no normal inbox kept, the item's normal inbox as it is now. A decision whose
- * holder may answer again is left with them. A legacy decision goes to the inbox read here, never to one read earlier. Each move that
- * remains is a compare-and-set (moveOpenQuestion: still open, with the inbox and normal inbox it was read with), and each is audited in
- * the same write. A decision asked again, reassigned, or otherwise changed since it was read is left alone. Returns the decisions moved.
+ * One attempt's read of applyLapsedRestores: the planned decisions as they are now, in a fixed number of waves whatever their number (the
+ * rows; then the holders' access and the legacy items' normal inboxes), decided in memory. A planned decision still needs a move when it is open,
+ * still shown to the same person alone, and still of the same kind (a normal inbox kept, or none: a decision a maintainer reassigned
+ * has lost its normal inbox), and that person may no longer answer. Its new inbox is the normal inbox as it is now: the one kept, or,
+ * for a legacy decision, the item's normal inbox read here. The setting is not consulted, so a decision goes back as it was planned.
  */
-export async function applyLapsedRestores(db: Db, plans: readonly RestorePlan[], at: string): Promise<Restored[]> {
+async function restoreMovesNow(db: Db, plans: readonly RestorePlan[]): Promise<RestoreMove[]> {
+  const planned = new Map(plans.map(({ q }) => [q.id, q]));
+  const rows = await loadQuestionsByIds(db, [...planned.keys()]);
+  const cand = rows.filter((f) => {
+    const p = planned.get(f.id)!;
+    return f.state === "open" && isDeepStrictEqual(f.inbox, p.inbox) && (f.normalInbox !== undefined) === (p.normalInbox !== undefined);
+  });
+  const holders = [...new Map(cand.map((q) => [permKey(q.inbox[0]!, q.item.repo), { login: q.inbox[0]!, repo: q.item.repo }])).values()];
+  const legacy = cand.filter((q) => q.normalInbox === undefined).map((q) => q.item);
+  const [lapsed, fresh] = await db.together(() => Promise.all([lapsedPairsOf(db, holders), inboxesOf(db, legacy)]));
+
+  const out: RestoreMove[] = [];
+  for (const q of cand) {
+    if (!lapsed.has(permKey(q.inbox[0]!, q.item.repo))) continue;
+    const to = q.normalInbox ?? fresh.get(itemRef(q.item)) ?? [];
+    if (to.length === 1 && sameLogin(to[0]!, q.inbox[0]!)) continue;
+    out.push({ q, to, move: { id: q.id, from: q.inbox, fromNormal: q.normalInbox ?? null, inbox: to } });
+  }
+  return out;
+}
+
+/**
+ * The write half of restoreLapsedDecisions, in one write. Each attempt reads the planned decisions as they are now (restoreMovesNow),
+ * so no move uses an inbox read before the write, then sends every move that remains as one compare-and-set (moveOpenQuestions: still
+ * open, with the inbox and normal inbox it was read with). A move that loses its compare, because another write changed the decision
+ * since it was read, is read again and tried once more, up to RESTORE_TRIES in all; one still losing after the last try is left as it
+ * is, not audited. Each move that lands is audited (`decision-autoassign-restored`) in the same write. A decision asked again,
+ * reassigned, or otherwise changed so that it is no longer a candidate is left alone. Returns the decisions moved.
+ */
+export async function applyLapsedRestores(db: Db, plans: readonly RestorePlan[], at: string, o: RestoreOptions = {}): Promise<Restored[]> {
   if (!plans.length) return [];
   return await db.write(async () => {
-    const holders = [...new Map(plans.map(({ q }) => [permKey(q.inbox[0]!, q.item.repo), { login: q.inbox[0]!, repo: q.item.repo }])).values()];
-    const legacy = plans.filter(({ q }) => q.normalInbox === undefined).map(({ q }) => q.item);
-    const [lapsed, fresh] = await db.together(() => Promise.all([lapsedPairsOf(db, holders), inboxesOf(db, legacy)]));
-
     const out: Restored[] = [];
     const rows: Parameters<typeof addAudit>[1] = [];
-    for (const { q } of plans) {
-      if (!lapsed.has(permKey(q.inbox[0]!, q.item.repo))) continue;
-      const to = q.normalInbox ?? fresh.get(itemRef(q.item)) ?? [];
-      if (to.length === 1 && sameLogin(to[0]!, q.inbox[0]!)) continue;
-      if (!(await moveOpenQuestion(db, q.id, q.inbox, to, q.normalInbox ?? null))) continue;
-      const ref = `${q.item.repo}#${q.item.number}`;
-      out.push({ item: q.item, question: q.id, to });
-      rows.push({ login: AUTO_ASSIGN_ACTOR, action: AUTO_ASSIGN_RESTORED_AUDIT, target: ref, at, details: { item: ref, question: q.id, configured: q.inbox[0], to } });
+    const byId = new Map(plans.map((p) => [p.q.id, p]));
+    let pending: readonly RestorePlan[] = plans;
+    for (let attempt = 1; pending.length && attempt <= RESTORE_TRIES; attempt++) {
+      const moves = await restoreMovesNow(db, pending);
+      if (!moves.length) break;
+      await o.racing?.(attempt);
+      const moved = await moveOpenQuestions(db, moves.map((m) => m.move));
+      for (const { q, to } of moves) {
+        if (!moved.has(q.id)) continue;
+        const ref = `${q.item.repo}#${q.item.number}`;
+        out.push({ item: q.item, question: q.id, to });
+        rows.push({ login: AUTO_ASSIGN_ACTOR, action: AUTO_ASSIGN_RESTORED_AUDIT, target: ref, at, details: { item: ref, question: q.id, configured: q.inbox[0], to } });
+      }
+      pending = moves.filter(({ q }) => !moved.has(q.id)).map(({ q }) => byId.get(q.id)!);
     }
     if (rows.length) await addAudit(db, rows);
     return out;

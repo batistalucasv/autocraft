@@ -920,6 +920,15 @@ export async function answeredQuestionsSince(db: Db, repo: string, kind: Questio
   return rows.map((r) => questionOf(r as QuestionDbRow));
 }
 
+/** The questions with these ids, in any state, as they are now. 1 statement. */
+export async function loadQuestionsByIds(db: Db, ids: readonly number[]): Promise<Question[]> {
+  if (!ids.length) return [];
+  const q = queryDb(db);
+  const rows = await q.all(q.k.selectFrom("questions").select(QUESTION_COLS).where(kx.inList(db, "id", ids, "bigint")).orderBy("id"),
+    { label: "item.loadQuestionsByIds" });
+  return rows.map((r) => questionOf(r as QuestionDbRow));
+}
+
 /** The open questions of any of `repos`, oldest first. 1 statement. */
 export async function openQuestionsOfRepos(db: Db, repos: readonly string[]): Promise<Question[]> {
   if (!repos.length) return [];
@@ -991,6 +1000,31 @@ export async function moveOpenQuestion(db: Db, id: number, from: readonly string
   if (fromNormal === null) move = move.where("normal_inbox", "is", null);
   else if (fromNormal !== undefined) move = move.where("normal_inbox", "=", json(fromNormal));
   return (await q.run(move)).changes === 1;
+}
+
+/** One move of moveOpenQuestions: the question, the inbox and normal inbox it was read with (`fromNormal` null: none kept), and its new inbox. */
+export type QuestionMove = { id: number; from: readonly string[]; fromNormal: readonly string[] | null; inbox: readonly string[] };
+
+/**
+ * moveOpenQuestion of many questions in one statement: each moves only while it is still open with the inbox and normal inbox it
+ * was read with, and clears its normal inbox as moveOpenQuestion does. Returns the ids that moved; a question another write changed
+ * since it was read is left as it is. Inside the caller's write.
+ */
+export async function moveOpenQuestions(db: Db, moves: readonly QuestionMove[]): Promise<Set<number>> {
+  const out = new Set<number>();
+  if (!moves.length) return out;
+  const q = queryDb(db);
+  const v = kx.valuesTable(db, moves.map((m) => ({ qid: m.id, was: json(m.from), was_normal: json(m.fromNormal), to_inbox: json(m.inbox) })),
+    { qid: "bigint", was: "text", was_normal: "text", to_inbox: "text" }, "v");
+  const done = await q.all(q.k.updateTable("main.questions").from(v)
+    // to_inbox is always set; COALESCE only gives the NOT NULL column a non-null expression.
+    .set((eb) => ({ inbox: eb.fn.coalesce(eb.ref("v.to_inbox"), eb.val("[]")), normal_inbox: null }))
+    .whereRef("id", "=", "v.qid").where("state", "=", "open").whereRef("inbox", "=", "v.was")
+    // json(null) is "null": a question with no normal inbox kept matches only when none is stored.
+    .where((eb) => eb.or([eb.and([eb("normal_inbox", "is", null), eb(eb.ref("v.was_normal"), "=", "null")]), eb("normal_inbox", "=", eb.ref("v.was_normal"))]))
+    .returning("id"), { label: "item.moveOpenQuestions" });
+  for (const r of done) out.add(Number(r.id));
+  return out;
 }
 
 /** Open questions whose inbox names the login, oldest first. */
