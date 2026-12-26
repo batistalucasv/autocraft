@@ -47,3 +47,21 @@ test("a maintainer sees their own agent-token and Task Runner rows, and no one e
   assert.ok(!seen.includes("op runner-revoke"), "an operator's row on another login stays hidden");
   assert.ok((await auditLog(db, as("operator"))).entries.length > seen.length, "an operator reads more rows than a maintainer");
 });
+
+test("a maintainer who was an operator sees no credential row they wrote about someone else's token or runner", async () => {
+  // Synthetic: u1 was an operator and acted on u2's credentials; now u1 is a maintainer. Only a row whose actor and owner are u1 shows.
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "app", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "u1", action: "mcp-token-revoke", target: "u2", at: T },
+    { login: "u1", action: "runner-rename", target: "u2", at: T },
+    { login: "u2", action: "runner-approve", target: "u1", at: T },
+    { login: "u1", action: "runner-scopes", target: "u1", at: T },
+  ]);
+  const seen = (await auditLog(db, as("maintainer"))).entries.map((e) => `${e.login} ${e.action} ${e.target}`);
+  assert.ok(seen.includes("u1 runner-scopes u1"), "a row whose actor and owner are the maintainer shows");
+  assert.ok(!seen.includes("u1 mcp-token-revoke u2"), "the maintainer's own action on u2's token stays hidden");
+  assert.ok(!seen.includes("u1 runner-rename u2"), "the maintainer's own action on u2's runner stays hidden");
+  assert.ok(!seen.includes("u2 runner-approve u1"), "u2's action on the maintainer's runner stays hidden");
+});

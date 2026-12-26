@@ -750,19 +750,6 @@ export const ACCESS_LIMIT_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
-    name: "set_discord_spend_caps",
-    description: "Operators only. Sets the Discord spend caps, as the operators' Discord settings do: issue_daily_usd (dollars a day that new-issue drafts from Discord may spend; default 2), signal_daily_usd (dollars a day of attention-signal checks; default 1) and reviews_per_day (reviews one person may start from a review channel in 24 hours, 0 to 1000; default 20). Give any of them; each dollar amount must be from 0 to 1000. Returns the caps now. Audited as discord-spend-caps, with via mcp.",
-    inputSchema: {
-      type: "object", additionalProperties: false,
-      properties: {
-        issue_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for new-issue drafts from Discord." },
-        signal_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for attention-signal checks." },
-        reviews_per_day: { type: "integer", minimum: 0, maximum: 1000, description: "Reviews one person may start from a review channel in 24 hours." },
-      },
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  },
-  {
     name: "get_access_levels",
     description: "Operators only. One person's level (write, read or none) on every tracked repo, and the repos an operator lowered them on, as the Access page shows.",
     inputSchema: { type: "object", additionalProperties: false, required: ["login"], properties: { login: { type: "string", description: "The GitHub login." }, format: FORMAT } },
@@ -814,6 +801,19 @@ export const DISCORD_TOOLS = [
       properties: {
         guild_id: { type: "string", description: "The Discord server id." },
         role_ids: { type: "array", items: { type: "string" }, maxItems: 50, description: "The role ids that allow it (`autocraft-server discord roles` lists them by name)." },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "set_discord_spend_caps",
+    description: "Operators only. Sets the Discord spend caps, as the operators' Discord settings do: issue_daily_usd (dollars a day that new-issue drafts from Discord may spend; default 2), signal_daily_usd (dollars a day of attention-signal checks; default 1) and reviews_per_day (reviews one person may start from a review channel in 24 hours, 0 to 1000; default 20). Give any of them; each dollar amount must be from 0 to 1000. Returns the caps now. Audited as discord-spend-caps, with via mcp.",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        issue_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for new-issue drafts from Discord." },
+        signal_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for attention-signal checks." },
+        reviews_per_day: { type: "integer", minimum: 0, maximum: 1000, description: "Reviews one person may start from a review channel in 24 hours." },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

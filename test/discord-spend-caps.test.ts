@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { putSpendCaps, getSpendCaps } from "../src/dash/api/discord.ts";
+import { apiRoutes } from "../src/dash/api/index.ts";
 import { listAuditPage } from "../src/data/control/index.ts";
 import { connectDb } from "./helpers/raw-db.ts";
 
@@ -56,4 +57,10 @@ test("a negative or non-numeric dollar cap, a reviews count out of range and an 
   assert.equal(await refusal(putSpendCaps(db, as("operator", { reviewsPerDay: 1001 }))), 400);
   assert.equal(await refusal(putSpendCaps(db, as("operator", {}))), 400);
   assert.deepEqual(await getSpendCaps(db, as("operator")), { issueDailyUsd: 2, signalDailyUsd: 1, reviewsPerDay: 20 });
+});
+
+test("the spend-cap routes are operator-only on the server, GET and PUT", async () => {
+  const routes = apiRoutes({}).filter((r) => r.pattern === "/api/admin/discord/spend-caps");
+  assert.deepEqual(routes.map((r) => r.method).sort(), ["GET", "PUT"]);
+  assert.ok(routes.every((r) => r.operator === true));
 });

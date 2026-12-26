@@ -678,10 +678,11 @@ export async function listAuditPage(db: Db, f: AuditPageFilter): Promise<{ total
     }
     if (f.own === undefined) c.push(...scope);
     else {
-      // A reader below operator: a maintainer credential row (`mcp-token-*`, `runner-*`) is theirs only when its login is their own;
-      // every other row keeps the repo scope. Credential rows name no repo, so the scope would hide them.
+      // A reader below operator: a maintainer credential row (`mcp-token-*`, `runner-*`) is theirs only when both its actor (`login`)
+      // and the credential's owner (`target`) are the reader, so a row they wrote about someone else's credential stays hidden, as does
+      // an operator-era row on their own login. Every other row keeps the repo scope. Credential rows name no repo, so the scope would hide them.
       const credential = eb.or([kx.like(db, "action", eb.val("mcp-token-%")), kx.like(db, "action", eb.val("runner-%"))]);
-      c.push(eb.or([eb.and([credential, kx.ciEq(db, "login", eb.val(f.own))]), eb.and([eb.not(credential), ...scope])]));
+      c.push(eb.or([eb.and([credential, kx.ciEq(db, "login", eb.val(f.own)), kx.ciEq(db, "target", eb.val(f.own))]), eb.and([eb.not(credential), ...scope])]));
     }
     return eb.and(c);
   };

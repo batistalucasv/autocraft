@@ -58,3 +58,13 @@ test("list_repos gives a writer each repo's toolchain and the toolchains set_rep
   const reader = await call(env("vic", "maintainer", false), "list_repos", {});
   assert.doesNotMatch(reader.result.content[0]!.text, /toolchain/);
 });
+
+test("set_discord_spend_caps is listed to operators only, and a call from a maintainer or viewer is refused", async () => {
+  const listed = async (e: McpEnv) => ((await handleMcp(e, { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
+  assert.ok((await listed(env("op", "operator", false))).includes("set_discord_spend_caps"));
+  assert.ok(!(await listed(env("mia", "maintainer", true))).includes("set_discord_spend_caps"), "not listed to a maintainer");
+  assert.ok(!(await listed(env("vic", "viewer", false))).includes("set_discord_spend_caps"), "not listed to a viewer");
+  const viewer = await call(env("vic", "viewer", false), "set_discord_spend_caps", { reviews_per_day: 5 });
+  assert.equal(viewer.result.isError, true);
+  assert.match(viewer.result.content[0]!.text, /only operators change the Discord settings/);
+});
