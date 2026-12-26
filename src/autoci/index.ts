@@ -32,6 +32,7 @@ import { itemPath } from "../../web/src/lib/links.ts";
 import { OWN_CI_BACKOFF_MS, OWN_CI_RERUNS } from "../item/contract.ts";
 import { CI_CHECK_NAME, CI_RERUN_ID, failedSteps, finalOutput, liveOutput, type FinalOutput } from "./report.ts";
 import { ciPlanWith, ciScriptsOf, setCiScripts } from "./scripts.ts";
+import { CiError } from "./errors.ts";
 import { extraScriptsText } from "../worker/node.ts";
 
 export { CI_CHECK_NAME, CI_RERUN_ID };
@@ -87,9 +88,9 @@ export async function ciRepos(db: Db): Promise<Set<string>> {
  * Only a public repo can switch it on: a build pod fetches the source as an anonymous tarball.
  */
 export async function setCi(db: Db, by: string, repo: string, value: "autocraft" | "off"): Promise<boolean> {
-  if (!(await loadTrackedRepos(db, [repo])).has(repo)) throw new Error(`${shownRepo(repo)} is not tracked`);
+  if (!(await loadTrackedRepos(db, [repo])).has(repo)) throw new CiError(`${shownRepo(repo)} is not tracked`);
   if (value === "autocraft" && (await loadRepos(db, { names: [repo] })).get(repo)?.visibility !== "public") {
-    throw new Error(`${repo} is not public: a build pod fetches the source as an anonymous tarball, so ${CI_CHECK_NAME} runs only for public repos`);
+    throw new CiError(`${repo} is not public: a build pod fetches the source as an anonymous tarball, so ${CI_CHECK_NAME} runs only for public repos`);
   }
   const on = (await ciRepos(db)).has(repo);
   if (on === (value === "autocraft")) return false;
@@ -570,21 +571,21 @@ export async function rerunCi(db: Db, t: Target, by: string, now = new Date().to
 
 /**
  * The head a `ci rerun` target names now: `repo#n` (an open PR's head) or `repo@default` (the default branch's latest head), the
- * repo written as `owner/name` or as a bare name of the home owner's.
+ * repo written as `owner/name` or as a bare name of the home owner's. Throws CiError when it names none AutoCraft knows.
  */
-async function headOf(db: Db, spec: string): Promise<Target> {
+export async function rerunTargetOf(db: Db, spec: string): Promise<Target> {
   const pr = /^([^#@\s]+)#(\d+)$/.exec(spec);
   if (pr) {
     const key = { repo: writtenRepoOf(pr[1]!), number: Number(pr[2]) };
     const item = (await loadItems(db, [key], "pr")).get(`${key.repo}#${key.number}`);
-    if (!item?.head_oid) throw new Error(`${spec} is not a pull request AutoCraft knows`);
+    if (!item?.head_oid) throw new CiError(`${spec} is not a pull request AutoCraft knows`);
     return { ...key, head: item.head_oid };
   }
   const main = /^([^#@\s]+)@default$/.exec(spec);
-  if (!main) throw new Error(`a rerun target is repo#number or repo@default, not ${spec}`);
+  if (!main) throw new CiError(`a rerun target is repo#number or repo@default, not ${spec}`);
   const repo = writtenRepoOf(main[1]!);
   const head = (await loadLatestMainHeads(db, [repo])).get(repo)?.head_sha;
-  if (!head) throw new Error(`${main[1]}'s default-branch head is not read yet`);
+  if (!head) throw new CiError(`${main[1]}'s default-branch head is not read yet`);
   return { repo, number: 0, head };
 }
 
@@ -602,7 +603,7 @@ export const commands = {
       const [a, b] = args;
       if (a === "rerun") {
         if (!b || args.length !== 2) throw new Error(USAGE);
-        const t = await headOf(db, b);
+        const t = await rerunTargetOf(db, b);
         const r = await rerunCi(db, t, "cli");
         if ("refused" in r) throw new Error(r.refused);
         console.log(`${b} at ${short(t.head)}: ${CI_CHECK_NAME} run ${r.id} runs again`);

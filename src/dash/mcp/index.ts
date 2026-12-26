@@ -568,6 +568,30 @@ export const REPO_CONTROL_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "set_repo_toolchain",
+    description: "Sets a repository's toolchain override, the image its builds run in: a toolchain some enabled build environment has an image for (list_repos and envs show them), or auto to use the detected one again. Audited as repo-toolchain. Operators, and maintainers with write access to the repository.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["repo", "toolchain"], properties: { repo: { type: "string", description: REPO_HELP }, toolchain: { type: "string", description: "A registered toolchain name, e.g. node-24 or rust-stable, or auto." } } },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "set_repo_ci",
+    description: `Turns AutoCraft's CI on for a public repository's pull requests ("AutoCraft CI" check), or off, so the repository runs its own. Audited as ci-setting. Operators, and maintainers with write access to the repository.`,
+    inputSchema: { type: "object", additionalProperties: false, required: ["repo", "on"], properties: { repo: { type: "string", description: REPO_HELP }, on: { type: "boolean" } } },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "rerun_ci",
+    description: "Runs AutoCraft CI again at a pull request's head (repo#n) or the default branch's head (repo@default), as the CI rerun does. Audited as ci-rerun. Operators, and maintainers with write access to the repository.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["target"], properties: { target: { type: "string", description: "repo#n for a pull request, or repo@default." } } },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "set_repo_ci_scripts",
+    description: "Sets the package.json scripts AutoCraft CI runs after a Node repository's gate steps: a comma list of script names, each defined by the default branch's package.json, with name@postgres for a script that needs a Postgres server (only when a build environment has a postgres image); none clears them. Audited as ci-scripts-setting. Operators, and maintainers with write access to the repository.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["repo", "scripts"], properties: { repo: { type: "string", description: REPO_HELP }, scripts: { type: "string", description: "e.g. e2e,smoke@postgres, or none." } } },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "resume_breaker",
     description: `Switches a repository's merge train back on (merge:<repo>), as set_repo_switch with train on does: operators, and maintainers with write access to the repository. list_repos shows who switched it off and why.`,
     inputSchema: { type: "object", additionalProperties: false, required: ["breaker"], properties: { breaker: { type: "string", description: "merge:<repo>, e.g. merge:photocraft." } } },
@@ -721,6 +745,19 @@ export const ACCESS_LIMIT_TOOLS = [
     inputSchema: {
       type: "object", additionalProperties: false, required: ["login"],
       properties: { login: { type: "string", description: "The GitHub login on the access list." }, workspaces: AGENT_LIMIT_ARG("live agent workspaces"), builds: AGENT_LIMIT_ARG("agent build pods at once") },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "set_discord_spend_caps",
+    description: "Operators only. Sets the Discord spend caps, as the operators' Discord settings do: issue_daily_usd (dollars a day that new-issue drafts from Discord may spend; default 2), signal_daily_usd (dollars a day of attention-signal checks; default 1) and reviews_per_day (reviews one person may start from a review channel in 24 hours, 0 to 1000; default 20). Give any of them; each must be zero or more. Returns the caps now. Audited as discord-spend-caps, with via mcp.",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        issue_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for new-issue drafts from Discord." },
+        signal_daily_usd: { type: "number", minimum: 0, description: "Dollars a day for attention-signal checks." },
+        reviews_per_day: { type: "integer", minimum: 0, maximum: 1000, description: "Reviews one person may start from a review channel in 24 hours." },
+      },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -2115,6 +2152,36 @@ async function setMergeDryRunTool(env: McpEnv, raw: unknown): Promise<ToolResult
   return { text: r.dryRun ? `The merge queue of ${shownRepo(repo)} runs dry: nothing is pushed, opened or merged.` : `The merge queue of ${shownRepo(repo)} is live.` };
 }
 
+/** set_repo_toolchain: POST /api/repos/toolchain. */
+async function setRepoToolchainTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
+  const { a, user, repo, slug } = await settingsRepo(env, raw, { repo: "repo", toolchain: "text" }, ["repo", "toolchain"]);
+  const r = await adm.setToolchainRoute(env.db, reqOf(user, { method: "POST", json: { name: slug, toolchain: a.toolchain } }));
+  return { text: `${shownRepo(repo)} builds in ${r.toolchain} (${r.source === "setting" ? `the override ${r.override}` : "the detected toolchain"}).` };
+}
+
+/** set_repo_ci: POST /api/repos/ci. */
+async function setRepoCiTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
+  const { a, user, repo, slug } = await settingsRepo(env, raw, { repo: "repo", on: "flag" }, ["repo", "on"]);
+  const r = await adm.setCiRoute(env.db, reqOf(user, { method: "POST", json: { name: slug, on: a.on } }));
+  return { text: `AutoCraft CI is ${r.on ? "on" : "off"} for ${shownRepo(repo)}${r.changed ? "" : " (unchanged)"}.` };
+}
+
+/** rerun_ci: POST /api/repos/ci-rerun. */
+async function rerunCiTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
+  requireCommands(env);
+  const a = args(raw, { target: "text" }, ["target"]);
+  const user = await env.user(true);
+  const r = await adm.ciRerunRoute(env.db, reqOf(user, { method: "POST", json: { target: a.target } }));
+  return { text: `${r.target}: AutoCraft CI run ${r.run} runs again.` };
+}
+
+/** set_repo_ci_scripts: POST /api/repos/ci-scripts. */
+async function setRepoCiScriptsTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
+  const { a, user, repo, slug } = await settingsRepo(env, raw, { repo: "repo", scripts: "text" }, ["repo", "scripts"]);
+  const r = await adm.setCiScriptsRoute(env.db, reqOf(user, { method: "POST", json: { name: slug, scripts: a.scripts } }));
+  return { text: r.scripts.length ? `AutoCraft CI runs ${r.scripts.map((s) => (s.postgres ? `${s.script}@postgres` : s.script)).join(", ")} after the gate of ${shownRepo(repo)}.` : `AutoCraft CI runs no extra scripts for ${shownRepo(repo)}.` };
+}
+
 /** set_merge_check: POST /api/repos/merge-check. */
 async function setMergeCheckTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
   const { a, user, repo, slug } = await settingsRepo(env, raw, { repo: "repo", on: "flag" }, ["repo", "on"]);
@@ -2421,6 +2488,21 @@ async function setDiscordRunnerRoles(env: McpEnv, raw: unknown): Promise<ToolRes
   return { text: names.length ? `Roles that allow connecting a Task Runner in ${guildId}: ${names.join(", ")}.` : `No role allows connecting a Task Runner in ${guildId}: nobody there can connect one.` };
 }
 
+/** set_discord_spend_caps: PUT /api/admin/discord/spend-caps, audited with via mcp; the caps now are the reply. */
+async function setDiscordSpendCaps(env: McpEnv, raw: unknown): Promise<ToolResult> {
+  requireCommands(env);
+  const o = objectArgs(raw, ["issue_daily_usd", "signal_daily_usd", "reviews_per_day"]);
+  const user = await env.user(true);
+  if (user.role !== "operator") throw new HttpError(403, "only operators change the Discord settings");
+  const json = {
+    ...(o.issue_daily_usd !== undefined && { issueDailyUsd: o.issue_daily_usd }),
+    ...(o.signal_daily_usd !== undefined && { signalDailyUsd: o.signal_daily_usd }),
+    ...(o.reviews_per_day !== undefined && { reviewsPerDay: o.reviews_per_day }),
+  };
+  const c = await discordApi.putSpendCaps(env.db, reqOf(user, { method: "PUT", json }), { via: "mcp" });
+  return { text: `Discord spend caps: new-issue drafts ${c.issueDailyUsd} USD a day, attention signals ${c.signalDailyUsd} USD a day, ${c.reviewsPerDay} reviews a person a day.` };
+}
+
 /** check_prompt: POST /api/prompts/:id/check, or POST /api/repos/:repo/guidance/check with repo. */
 async function checkPromptTool(env: McpEnv, raw: unknown): Promise<ToolResult> {
   const a = args(raw, { id: "id", repo: "repo", body: "body", note: "text", base_rev: "count" }, ["id", "body"]);
@@ -2492,6 +2574,10 @@ async function callTool(env: McpEnv, name: unknown, raw: unknown): Promise<ToolR
       case "set_merge_settings": return await setMergeSettingsTool(env, raw);
       case "set_merge_dry_run": return await setMergeDryRunTool(env, raw);
       case "set_merge_check": return await setMergeCheckTool(env, raw);
+      case "set_repo_toolchain": return await setRepoToolchainTool(env, raw);
+      case "set_repo_ci": return await setRepoCiTool(env, raw);
+      case "rerun_ci": return await rerunCiTool(env, raw);
+      case "set_repo_ci_scripts": return await setRepoCiScriptsTool(env, raw);
       case "get_merge_report": return await getMergeReport(env, raw);
       case "resume_breaker": return await resumeBreaker(env, raw);
       case "list_tokens": return await listTokensTool(env, raw);
@@ -2514,6 +2600,7 @@ async function callTool(env: McpEnv, name: unknown, raw: unknown): Promise<ToolR
       case "restore_access": return await changeAccess(env, raw, false);
       case "set_discord_channel": return await setDiscordChannel(env, raw);
       case "set_discord_runner_roles": return await setDiscordRunnerRoles(env, raw);
+      case "set_discord_spend_caps": return await setDiscordSpendCaps(env, raw);
       default: {
         const tool = typeof name === "string" ? aw.toolOf(name) : null;
         if (tool) return await workspaceToolCall(env, tool, raw);
@@ -2581,7 +2668,7 @@ export const external = (msg: Msg): boolean => msg.method === "tools/call" && (m
 export type McpServerDef = { name: string; title: string; instructions?: string; tools: readonly unknown[]; call: (name: unknown, args: unknown) => Promise<ToolResult> };
 
 /** Destructive tools of tokens and Task Runners: listed and allowed only to a credential that sends commands, like the cancel and settings tools. */
-const NEEDS_COMMANDS: ReadonlySet<string> = new Set(["revoke_token", "revoke_runner", "rename_runner", "set_runner_settings", "set_agent_limits", "lower_access", "restore_access", "set_discord_channel", "set_discord_runner_roles"]);
+const NEEDS_COMMANDS: ReadonlySet<string> = new Set(["revoke_token", "revoke_runner", "rename_runner", "set_runner_settings", "set_agent_limits", "lower_access", "restore_access", "set_discord_channel", "set_discord_runner_roles", "set_discord_spend_caps", "set_repo_toolchain", "set_repo_ci", "rerun_ci", "set_repo_ci_scripts"]);
 
 /** The reply to one JSON-RPC message for `server` (initialize, ping, tools/list, tools/call), or null for a notification or a response. */
 export async function mcpReply(server: McpServerDef, msg: Msg): Promise<Reply | null> {
@@ -2634,6 +2721,10 @@ export const TOOL_ROUTES: Readonly<Record<string, readonly string[]>> = {
   set_merge_settings: ["POST /api/repos/merge-settings"],
   set_merge_dry_run: ["POST /api/repos/merge-dry-run"],
   set_merge_check: ["POST /api/repos/merge-check"],
+  set_repo_toolchain: ["POST /api/repos/toolchain"],
+  set_repo_ci: ["POST /api/repos/ci"],
+  rerun_ci: ["POST /api/repos/ci-rerun"],
+  set_repo_ci_scripts: ["POST /api/repos/ci-scripts"],
   resume_breaker: ["POST /api/pipeline/trips/:stage/resume"],
   create_token: ["POST /api/mcp/tokens"],
   revoke_token: ["POST /api/mcp/tokens/revoke"],
@@ -2647,6 +2738,7 @@ export const TOOL_ROUTES: Readonly<Record<string, readonly string[]>> = {
   restore_access: ["POST /api/access/restore"],
   set_discord_channel: ["PUT /api/admin/discord/channel"],
   set_discord_runner_roles: ["PUT /api/admin/discord/runner-roles"],
+  set_discord_spend_caps: ["PUT /api/admin/discord/spend-caps"],
   set_my_settings: ["PUT /api/me/settings"],
   pick_model_call: ["POST /api/model-queue/:id/pick"],
   unpick_model_call: ["POST /api/model-queue/:id/unpick"],

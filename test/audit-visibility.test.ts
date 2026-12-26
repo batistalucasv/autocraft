@@ -29,3 +29,19 @@ test("a writer's audit log leaves out rows of repos they cannot write and the ab
   assert.deepEqual(seen, ["merge app#1"]);
   assert.ok((await auditLog(db, as("operator"))).entries.length > seen.length);
 });
+
+test("a maintainer sees their own agent-token and Task Runner rows, and no one else's", async () => {
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "app", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "u1", action: "mcp-token-create", target: "u1", at: T },
+    { login: "u1", action: "runner-approve", target: "u1", at: T },
+    { login: "u2", action: "mcp-token-create", target: "u2", at: T },
+    { login: "u2", action: "runner-revoke", target: "u2", at: T },
+    { login: "op", action: "runner-revoke", target: "u2", at: T },
+  ]);
+  const seen = (await auditLog(db, as("maintainer"))).entries.map((e) => `${e.login} ${e.action}`);
+  assert.deepEqual(seen, ["u1 runner-approve", "u1 mcp-token-create"]);
+  assert.ok((await auditLog(db, as("operator"))).entries.length === 5);
+});
