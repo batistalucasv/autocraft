@@ -60,7 +60,9 @@ const config = async (sub: string, user: string, o: { channel?: string; roles?: 
   };
   ix.dispatch("INTERACTION_CREATE", i);
   for (let k = 0; k < 1000 && rest.edits.length === seen; k++) await new Promise((r) => setTimeout(r, 5));
-  return rest.edits.at(-1)?.content ?? "";
+  // The reply must be this call's: an earlier test's reply is still the last edit, so a call that answers nothing must fail here.
+  assert.ok(rest.edits.length > seen, `no reply to /autocraft config ${sub}`);
+  return rest.edits.at(-1)!.content ?? "";
 };
 const opt = (name: string, value: unknown, type = 3) => ({ name, type, value });
 const asManager = { roles: [COMMUNITY_MANAGER_ROLE] };
@@ -159,7 +161,9 @@ test("reactions, the contact text, the contributor role panel and a channel's de
   assert.match(await config("contact", MANAGER, { ...asManager, options: [opt("text", "community@example.test")] }), /saved/);
 
   assert.match(await config("role-panel", MANAGER, { ...asManager, options: [opt("state", "on")] }), /Give the role/, "the panel needs its role");
-  assert.match(await config("role-panel", MANAGER, { ...asManager, options: [opt("state", "on"), opt("role", "900000000000000200", 8)] }), /posted in this channel/);
+  const saved = await config("role-panel", MANAGER, { ...asManager, options: [opt("state", "on"), opt("role", "900000000000000200", 8)] });
+  assert.match(saved, /saved for this channel/);
+  assert.doesNotMatch(saved, /is posted/, "the reply does not claim the panel is posted: the bot posts it in the background");
   assert.match(await config("role-panel", MANAGER, { ...asManager, options: [opt("state", "off")] }), /is off/);
 
   assert.match(await config("channel-repo", MANAGER, { ...asManager, options: [opt("repo", "lumen")] }), /default repo is .*lumen/);
@@ -209,6 +213,16 @@ test("runner-role refuses the server's @everyone role and a 51st role, and write
   assert.match(await config("runner-role", MANAGER, { ...asManager, options: [opt("role", "900000000000001999", 8), opt("state", "on")] }), /at most 50 roles/);
   assert.deepEqual((await loadRunnerRoles(db, GUILD)).map((r) => r.roleId).sort(), [...full].sort(), "the fifty stay as they were");
   assert.deepEqual(await discordAudit(), before, "refusals write no audit row");
+  await setRunnerRoles(db, GUILD, []);
+});
+
+test("a server whose list is already over the cap can still remove a role; adding one stays refused", async () => {
+  // 52 stored: a removal leaves 51, still over the cap, which the removal must allow.
+  const over = Array.from({ length: 52 }, (_, k) => `900000000000002${String(k).padStart(3, "0")}`);
+  await setRunnerRoles(db, GUILD, over);
+  assert.match(await config("runner-role", MANAGER, { ...asManager, options: [opt("role", over[0]!, 8), opt("state", "off")] }), /may no longer connect/);
+  assert.deepEqual((await loadRunnerRoles(db, GUILD)).map((r) => r.roleId).sort(), over.slice(1).sort(), "the removal went through: fifty-one remain");
+  assert.match(await config("runner-role", MANAGER, { ...asManager, options: [opt("role", "900000000000002999", 8), opt("state", "on")] }), /at most 50 roles/);
   await setRunnerRoles(db, GUILD, []);
 });
 

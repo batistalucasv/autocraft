@@ -200,6 +200,8 @@ export async function forgetReporter(db: Db, reporter: string): Promise<boolean>
 // ---- Submit for me: the GitHub App files the draft ---------------------------------------------------------------
 
 export type BotRequest = FileRequest & {
+  /** The repo the draft showed, `owner/name` (botSlug when the reporter chose it). The write goes only there: a catalog entry that now names another repo refuses. */
+  destination: string;
   /** The Discord name the issue credits (display name, else user name). */
   reporterName: string;
   /** Whether a model wrote the draft: it decides the note line. */
@@ -253,6 +255,8 @@ export async function fileAsBot(deps: FileDeps, req: BotRequest, hooks: Pick<Fil
     if (junk === "unknown") return { status: "refused", reason: JUNK_UNKNOWN };
     const g = await guardBotFiling(db, req.repo);
     if ("refused" in g) return { status: "refused", reason: "Filing from Discord is not set up." };
+    // Revalidated here, after the last await before the write: the guard's owner and name are the repo the write goes to.
+    if (`${g.owner}/${g.ghName}`.toLowerCase() !== req.destination.toLowerCase()) return { status: "refused", reason: "The repo for this draft has changed since you chose it, so nothing was filed. Start again with /autocraft report." };
     const run = hooks.exec ?? defaultExec;
     const w = { db, login: "discord", now: () => now, ...(hooks.mint && { mint: hooks.mint }) };
     const note: Note = req.drafted ? { by: "model", kind: "issue", model: "haiku" } : { by: "fixed" };

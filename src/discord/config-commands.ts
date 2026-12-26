@@ -176,7 +176,8 @@ export function installConfigCommands(ix: Interactions, deps: ConfigDeps): void 
       const before = (await loadRunnerRoles(db, g.guildId!)).map((r) => r.roleId).sort();
       const after = on ? [...new Set([...before, role])].sort() : before.filter((r) => r !== role);
       if (before.join(",") === after.join(",")) return t("The role was already {state}.", { state: stateWord(on) });
-      if (after.length > RUNNER_ROLES_MAX) return t("A server may allow at most {max} roles to connect a Task Runner.", { max: RUNNER_ROLES_MAX });
+      // The cap stops additions only: a list already over it (set before the cap, or by the operators' path) can still shrink.
+      if (on && after.length > RUNNER_ROLES_MAX) return t("A server may allow at most {max} roles to connect a Task Runner.", { max: RUNNER_ROLES_MAX });
       await setRunnerRoles(db, g.guildId!, after);
       // The restricted Task Runners whose member held none of the roles still allowed end.
       const runners = await removeUnqualified(db);
@@ -232,7 +233,8 @@ export function installConfigCommands(ix: Interactions, deps: ConfigDeps): void 
       if (e instanceof RoleConfigError) return e.message;
       throw e;
     }
-    return t("The contributor role panel is posted in this channel.");
+    // The bot posts the panel in the background (watchRolePanel) and retries a failed post without a reply here, so this line says only what is done.
+    return t("The contributor role panel is saved for this channel. The bot posts it there shortly. If posting fails, this reply does not say so: check the channel for the panel.");
   });
 
   config("filing", async (call, g) => {

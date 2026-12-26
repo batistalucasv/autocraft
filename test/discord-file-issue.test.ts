@@ -112,7 +112,7 @@ describe("Submit for me", () => {
       judge: hooks.judge, mint: async () => "ghs_install",
       exec: (async (_cmd, args, opts) => { ran.push({ args, input: opts?.input, token: opts?.env?.GH_TOKEN }); return { code: 0, stdout: args[1] === "create" ? "https://github.com/home-org/photocraft/issues/77\n" : "", stderr: "" }; }) as NonNullable<FileHooks["exec"]>,
     };
-    const ask = { ...req, reporter: "rep2", reporterName: "@ana_1", drafted: true };
+    const ask = { ...req, reporter: "rep2", reporterName: "@ana_1", drafted: true, destination: "home-org/photocraft" };
     assert.equal((await fileAsBot(deps, ask, bot)).status, "refused", "the box account never files for Discord");
     assert.equal(ran.length, 0);
 
@@ -143,7 +143,7 @@ describe("Submit for me", () => {
       made.push({ title: args[args.indexOf("--title") + 1]!, body: opts!.input!, at: new Date().toISOString() });
       return { code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
     }) as NonNullable<FileHooks["exec"]> };
-    const ask = { ...req, repo: "wordcraft", reporter: "rep3", reporterName: "@eve_1", drafted: true };
+    const ask = { ...req, repo: "wordcraft", reporter: "rep3", reporterName: "@eve_1", drafted: true, destination: "home-org/wordcraft" };
     assert.equal((await fileAsBot(deps, ask, bot)).status, "refused");
     assert.deepEqual(await fileAsBot(deps, ask, bot), { status: "filed", number: 5, url });
     assert.deepEqual((await db.all(db.k.selectFrom("discord_filed").select("number").where("reporter", "=", "rep3"))).map((r) => Number(r.number)), [5]);
