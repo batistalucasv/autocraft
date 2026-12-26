@@ -50,7 +50,7 @@ const ACCESS_NOTE_MAX = 500;
 const AUDIT_PAGE = 50;
 // Accounts and access (who can sign in, sessions), the abuse protections and the instance identity are audited for operators only.
 export const operatorOnly = (a: string) => a.startsWith("access-") || a.startsWith("github-app-") || a.startsWith("github-mention-") || a.startsWith("app-") || a.startsWith("account-") || a.startsWith("mcp-token-") || a.startsWith("runner-") || ["session-revoke", "sign-in", "sign-in-refused", "usage-reserve", "my-repos", "max-calls", "interactive-slots", "manual-only", "transcript-store",
-    "abuse-limits", "outside-release", "outside-release-author", "stage-trip", "github-identity", "home-owner", "owners-explicit", "env-rotate-key"].includes(a);
+    "abuse-limits", "outside-release", "outside-release-author", "stage-trip", "github-identity", "home-owner", "owners-explicit", "env-rotate-key", "discord-spend-caps"].includes(a);
 /** A maintainer's own agent-token and Task Runner rows: the credentials a writer may create and revoke. Others' rows stay operator-only. */
 export const ownCredentialAction = (a: string) => a.startsWith("mcp-token-") || a.startsWith("runner-");
 export const AUDIT_ACTIONS = [

@@ -118,18 +118,36 @@ test("a maintainer's filtered total for credential rows counts only their own, a
   assert.ok(own.total < operator.total, "the maintainer's total is narrower than the operator's");
 });
 
-test("spend-cap audit rows are operator-only: a maintainer sees none, an operator sees them", async () => {
+// A maintainer who writes a tracked repo named `discord`: its rows name that repo, so only the operator-only rule hides a spend-cap row.
+const asWriterOfDiscord = (query: Record<string, string>) => ({
+  method: "GET", path: "", params: {}, query: new URLSearchParams(query), form: new URLSearchParams(), csrf: "", nonce: "",
+  user: { login: "u1", role: "maintainer", canWrite: async (r: string) => r === "discord", canRead: async (r: string) => r === "discord" },
+}) as never;
+
+test("spend-cap audit rows are operator-only: a maintainer who writes a repo named discord sees none, an operator sees them", async () => {
   const db = await connectDb(":memory:");
-  await putRepos(db, [{ name: "app", visibility: "private" }]);
-  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await putRepos(db, [{ name: "discord", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "discord", added_by: "op", added_at: T, pipeline: 1 }]));
   await addAudit(db, [
     { login: "fred", action: "discord-spend-caps", target: "discord", at: T, details: { before: {}, after: { reviewsPerDay: 0 }, via: "mcp" } },
   ]);
-  const maintainer = await auditLog(db, asQuery("maintainer", "u1", {}));
+  const maintainer = await auditLog(db, asWriterOfDiscord({}));
   assert.ok(maintainer.entries.every((e) => e.action !== "discord-spend-caps"), "a maintainer's log has no spend-cap row");
-  const maintainerFiltered = await auditLog(db, asQuery("maintainer", "u1", { action: "discord-spend-caps" }));
-  assert.equal(maintainerFiltered.total, 0, "filtering to spend-cap rows gives a maintainer a total of zero");
+  await assert.rejects(auditLog(db, asWriterOfDiscord({ action: "discord-spend-caps" })), { status: 400 }, "a maintainer's filter on a spend-cap action is refused: the action is not offered to them");
   const operator = await auditLog(db, asQuery("operator", "fred", { action: "discord-spend-caps" }));
   assert.equal(operator.total, 1, "an operator's filtered total counts the spend-cap row");
   assert.equal(operator.entries[0]?.login, "fred");
+});
+
+test("repo-toolchain and ci-scripts-setting rows stay visible to a maintainer who writes the repo they name", async () => {
+  // Decision: these rows name a repo, and its writers may read them (docs/operations.md, Repository settings).
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "discord", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "discord", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "fred", action: "repo-toolchain", target: "discord", at: T, details: { toolchain: "node", was: "auto" } },
+    { login: "fred", action: "ci-scripts-setting", target: "discord", at: T, details: { scripts: "test" } },
+  ]);
+  const seen = (await auditLog(db, asWriterOfDiscord({}))).entries.map((e) => e.action);
+  assert.ok(seen.includes("repo-toolchain") && seen.includes("ci-scripts-setting"), "the writer sees both repo-setting rows");
 });
