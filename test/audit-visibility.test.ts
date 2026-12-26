@@ -65,3 +65,71 @@ test("a maintainer who was an operator sees no credential row they wrote about s
   assert.ok(!seen.includes("u1 runner-rename u2"), "the maintainer's own action on u2's runner stays hidden");
   assert.ok(!seen.includes("u2 runner-approve u1"), "u2's action on the maintainer's runner stays hidden");
 });
+
+const asQuery = (role: string, login: string, query: Record<string, string>) => ({
+  method: "GET", path: "", params: {}, query: new URLSearchParams(query), form: new URLSearchParams(), csrf: "", nonce: "",
+  user: { login, role, canWrite: async (r: string) => r === "app", canRead: async (r: string) => r === "app" },
+}) as never;
+
+test("the audit total counts exactly the rows the filter keeps, across pages", async () => {
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "app", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "u1", action: "mcp-token-create", target: "u1", at: T },
+    { login: "u1", action: "runner-approve", target: "u1", at: T },
+    { login: "u2", action: "mcp-token-create", target: "u2", at: T },
+    { login: "op", action: "runner-revoke", target: "u2", at: T },
+    { login: "m", action: "merge", target: "app#1", at: T },
+    { login: "m", action: "merge", target: "app#2", at: T },
+  ]);
+  const all = await auditLog(db, asQuery("maintainer", "u1", {}));
+  assert.equal(all.total, all.entries.length, "with no filter and every row on one page, the total is the number of rows shown");
+  const paged: string[] = [];
+  for (let offset = 0; offset < all.total; offset += 1) {
+    const page = await auditLog(db, asQuery("maintainer", "u1", { limit: "1", offset: String(offset) }));
+    assert.equal(page.total, all.total, "every page reports the same total");
+    paged.push(...page.entries.map((e) => `${e.login} ${e.action} ${e.target}`));
+  }
+  assert.equal(paged.length, all.total, "paging one row at a time reads every counted row once");
+  assert.equal(new Set(paged).size, paged.length, "no row is read twice across pages");
+  const filtered = await auditLog(db, asQuery("maintainer", "u1", { action: "merge" }));
+  assert.equal(filtered.total, filtered.entries.length, "an action filter's total is the number of rows it keeps");
+  assert.equal(filtered.total, 2, "both merge rows on the tracked repo are counted");
+});
+
+test("a maintainer's filtered total for credential rows counts only their own, and an operator's counts all", async () => {
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "app", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "u1", action: "mcp-token-create", target: "u1", at: T },
+    { login: "u1", action: "runner-approve", target: "u1", at: T },
+    { login: "u2", action: "mcp-token-create", target: "u2", at: T },
+    { login: "op", action: "runner-revoke", target: "u2", at: T },
+  ]);
+  const own = await auditLog(db, asQuery("maintainer", "u1", { action: "mcp-token-create" }));
+  assert.equal(own.total, 1, "a maintainer's filtered total counts their own token row only");
+  assert.deepEqual(own.entries.map((e) => `${e.login} ${e.target}`), ["u1 u1"]);
+  const others = await auditLog(db, asQuery("maintainer", "u1", { login: "u2" }));
+  assert.equal(others.total, 0, "a maintainer's login filter on another login counts none of its rows");
+  const operator = await auditLog(db, asQuery("operator", "u1", { action: "mcp-token-create" }));
+  assert.equal(operator.total, 2, "an operator's filtered total counts every row of the action");
+  assert.ok(own.total < operator.total, "the maintainer's total is narrower than the operator's");
+});
+
+test("spend-cap audit rows are operator-only: a maintainer sees none, an operator sees them", async () => {
+  const db = await connectDb(":memory:");
+  await putRepos(db, [{ name: "app", visibility: "private" }]);
+  await db.run(db.k.insertInto("tracked_repos").values([{ name: "app", added_by: "op", added_at: T, pipeline: 1 }]));
+  await addAudit(db, [
+    { login: "fred", action: "discord-spend-caps", target: "discord", at: T, details: { before: {}, after: { reviewsPerDay: 0 }, via: "mcp" } },
+  ]);
+  const maintainer = await auditLog(db, asQuery("maintainer", "u1", {}));
+  assert.ok(maintainer.entries.every((e) => e.action !== "discord-spend-caps"), "a maintainer's log has no spend-cap row");
+  const maintainerFiltered = await auditLog(db, asQuery("maintainer", "u1", { action: "discord-spend-caps" }));
+  assert.equal(maintainerFiltered.total, 0, "filtering to spend-cap rows gives a maintainer a total of zero");
+  const operator = await auditLog(db, asQuery("operator", "fred", { action: "discord-spend-caps" }));
+  assert.equal(operator.total, 1, "an operator's filtered total counts the spend-cap row");
+  assert.equal(operator.entries[0]?.login, "fred");
+});
