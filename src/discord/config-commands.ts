@@ -240,9 +240,14 @@ export function installConfigCommands(ix: Interactions, deps: ConfigDeps): void 
   config("filing", async (call, g) => {
     const action = call.option("action"), written = call.option("repo")?.trim() ?? "";
     if (action === "remove") {
-      return await removeFilingRepo(db, g.actor, written)
-        ? t("{repo} is no longer a filing-only repo.", { repo: plain(written) })
-        : t("That is not a filing-only repo.");
+      try {
+        return await removeFilingRepo(db, g.actor, written)
+          ? t("{repo} is no longer a filing-only repo.", { repo: plain(written) })
+          : t("That is not a filing-only repo.");
+      } catch (e) {
+        if (e instanceof FilingRepoError) return e.message;
+        throw e;
+      }
     }
     try {
       const r = await addFilingRepo(db, g.actor, written, deps.filing ?? {});

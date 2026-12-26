@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { botRefusal, creditName, fileAsBot, fileIssue, forgetReporter, type FileHooks } from "../src/discord/file-issue.ts";
+import { ALREADY_FILING, botRefusal, creditName, fileAsBot, fileIssue, forgetReporter, type FileHooks } from "../src/discord/file-issue.ts";
+import { FilingRepoError, removeFilingRepo } from "../src/discord/filing-repos.ts";
+import { saveFilingRepo } from "../src/data/discord/index.ts";
 import { setGithubIdentity } from "../src/github/identity.ts";
 import { readReporter } from "../src/discord/reporter.ts";
 import { TokenBox } from "../src/dash/server/crypto.ts";
@@ -148,5 +150,40 @@ describe("Submit for me", () => {
     assert.deepEqual(await fileAsBot(deps, ask, bot), { status: "filed", number: 5, url });
     assert.deepEqual((await db.all(db.k.selectFrom("discord_filed").select("number").where("reporter", "=", "rep3"))).map((r) => Number(r.number)), [5]);
     assert.equal(made.length, 1);
+  });
+});
+
+describe("filing holds", () => {
+  const botOf = (exec: NonNullable<FileHooks["exec"]>) => ({ judge: hooks.judge, mint: async () => "ghs_install", exec });
+
+  test("a filing holds its repo: removing it from the list is refused until the filing ends", async () => {
+    await saveFilingRepo(db, { owner: "example-studio", name: "quill", by: "op", at: new Date().toISOString(), audit: { mode: "submit" } });
+    let during: unknown = "not asked";
+    const bot = botOf((async (_cmd, args) => {
+      if (args[1] === "create") {
+        during = await removeFilingRepo(db, "op", "example-studio/quill").then(() => "removed", (e: unknown) => e);
+      }
+      return { code: 0, stdout: args[1] === "create" ? "https://github.com/example-studio/quill/issues/9\n" : "", stderr: "" };
+    }) as NonNullable<FileHooks["exec"]>);
+    const ask = { ...req, reporter: "rep7", repo: "quill", reporterName: "@ivy_1", drafted: true, destination: "example-studio/quill", title: "Hold while filing", body: "The list must not change under this draft." };
+    assert.deepEqual(await fileAsBot(deps, ask, bot), { status: "filed", number: 9, url: "https://github.com/example-studio/quill/issues/9" });
+    assert.ok(during instanceof FilingRepoError, "the removal during the filing is refused, not guessed at");
+    assert.equal(await removeFilingRepo(db, "op", "example-studio/quill"), true, "once the filing has ended the removal goes through");
+  });
+
+  test("the same draft pressed twice at once files once; the second press is refused and files nothing", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const creates: string[] = [];
+    const bot = botOf((async (_cmd, args, opts) => {
+      if (args[1] === "create") { creates.push(opts?.input ?? ""); await gate; }
+      return { code: 0, stdout: args[1] === "create" ? "https://github.com/home-org/photocraft/issues/81\n" : "", stderr: "" };
+    }) as NonNullable<FileHooks["exec"]>);
+    const ask = { ...req, reporter: "rep8", reporterName: "@ben_1", drafted: true, destination: "home-org/photocraft", title: "Pressed twice", body: "Same text both times." };
+    const first = fileAsBot(deps, ask, bot);
+    assert.deepEqual(await fileAsBot(deps, ask, bot), { status: "refused", reason: ALREADY_FILING });
+    open();
+    assert.equal((await first).status, "filed");
+    assert.equal(creates.length, 1, "one issue was created");
   });
 });

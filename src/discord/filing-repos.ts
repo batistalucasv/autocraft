@@ -13,6 +13,7 @@ import { loadReleaseAppNames } from "../data/mirror/index.ts";
 import { loadTrackedRepos } from "../data/control/index.ts";
 import { botRepoOf, listFilingRepos, listHiddenRepos, loadFilingState, offeredRepos, removeFilingRepo as removeFiling, saveFilingRepo, setHiddenRepos, type BotRepo, type FilingRepo } from "../data/discord/index.ts";
 import type { Db } from "../db/index.ts";
+import { repoHeld } from "./filing-holds.ts";
 
 export class FilingRepoError extends Error {}
 
@@ -159,11 +160,15 @@ export async function modesOf(filing: FilingRepo[], app: boolean, covers: (owner
 
 /**
  * Removes a filing-only repo, `owner/name` or a bare name of the home owner's: owner and name must both match. Returns whether it
- * was on the list. Audited as `discord-filing-remove`.
+ * was on the list. Audited as `discord-filing-remove`. Refused (FilingRepoError) while a filing into that repo runs: the draft was
+ * checked against the list as it stood, so the list does not change under it; try again once it has ended.
  */
 export async function removeFilingRepo(db: Db, by: string, input: string): Promise<boolean> {
   const { owner, name } = splitSlug(input.trim());
-  return owner !== null && !!await removeFiling(db, by, owner, name);
+  if (owner === null) return false;
+  // A filing holds the repo under `owner/name` (a filing-only draft) or under its bare name (a draft of the home owner's); either refuses.
+  if (repoHeld(`${owner}/${name}`) || repoHeld(name)) throw new FilingRepoError(`${owner}/${name} is being filed into right now; remove it once that filing has ended.`);
+  return !!await removeFiling(db, by, owner, name);
 }
 
 /** The bot's select holds this many repos. */

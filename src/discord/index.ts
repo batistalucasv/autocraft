@@ -331,7 +331,8 @@ async function discord(args: string[]): Promise<void> {
     console.log(r.mode === "submit" ? `the Discord bot files into ${r.owner}/${r.name} as the GitHub App (Submit for me)`
       : `the Discord bot offers ${r.owner}/${r.name} link only (${(r.why ?? "the GitHub App does not cover it").replace(/\.$/, "")}): drafts get only the GitHub link until the app covers it`);
   } else if (sub === "filing" && a === "remove" && b) {
-    if (!await removeFilingRepo(db, "cli", b)) die(`${b} is not a filing-only repo`);
+    const removed = await removeFilingRepo(db, "cli", b).catch((e: Error) => die(e instanceof FilingRepoError ? e.message : `removing failed: ${e.message}`));
+    if (!removed) die(`${b} is not a filing-only repo`);
     console.log(`the Discord bot no longer files into ${b}`);
   } else if (sub === "offer" && a === "list") {
     const o = await offerState(db);

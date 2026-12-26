@@ -12,6 +12,7 @@ import { createBotIssue, createReporterIssue, IssueError, labelBotIssue, labelRe
 import { githubIdentity } from "../github/identity.ts";
 import { guardBotFiling } from "../github/guard.ts";
 import { botRepo } from "./filing-repos.ts";
+import { holdDraft, holdRepo } from "./filing-holds.ts";
 import { appChildEnv } from "../github/install-token.ts";
 import { openAppKeys } from "../github/app-keys.ts";
 import { jevRequestOf } from "../prompts/index.ts";
@@ -128,7 +129,29 @@ async function secretsOf(db: Db, env = process.env): Promise<{ box: TokenBox; pr
 const recordFiled = async (db: Db, s: { slot: number; repo: string; login: string; reporter: string }, made: FiledIssue): Promise<void> =>
   made.found === undefined ? await setFiledNumber(db, s.slot, made.number) : await setFoundNumber(db, { ...s, since: made.found, number: made.number });
 
+/** Refused while the same draft is already being filed by a press of this person: the second press files nothing. */
+export const ALREADY_FILING = "This draft is already being filed.";
+
+/** The draft and the repo are held for the whole filing (filing-holds.ts), so a second press of the same draft is refused and the repo cannot leave the list under it. */
+async function heldFiling<T extends { status: string }>(req: { reporter: string; repo: string; title: string; body: string }, destination: string, run: () => Promise<T>): Promise<T | { status: "refused"; reason: string }> {
+  const draft = holdDraft(req.reporter, req.repo, req.title, req.body);
+  if (!draft) return { status: "refused", reason: ALREADY_FILING };
+  const repo = holdRepo(destination);
+  try {
+    return await run();
+  } finally {
+    repo();
+    draft();
+  }
+}
+
 export async function fileIssue(deps: FileDeps, req: FileRequest, hooks: FileHooks = {}): Promise<FileResult> {
+  const title = req.title.replace(/\s+/g, " ").trim();
+  const body = req.body.trim();
+  return await heldFiling({ reporter: req.reporter, repo: req.repo, title, body }, req.repo, () => fileIssueHeld(deps, req, hooks));
+}
+
+async function fileIssueHeld(deps: FileDeps, req: FileRequest, hooks: FileHooks): Promise<FileResult> {
   const { db, log } = deps;
   const now = (hooks.now ?? Date.now)();
   const title = req.title.replace(/\s+/g, " ").trim();
@@ -234,12 +257,16 @@ export async function botRefusal(db: Db, reporter: string, repo: string, now: nu
 
 /** "Submit for me": the GitHub App files the draft, crediting the Discord reporter. Same limits (counted per Discord person) and junk check as fileIssue. */
 export async function fileAsBot(deps: FileDeps, req: BotRequest, hooks: Pick<FileHooks, "exec" | "now" | "judge"> & { mint?: (owner: string, repo: string) => Promise<string> } = {}): Promise<BotResult> {
-  const { db, log } = deps;
-  const now = (hooks.now ?? Date.now)();
   const title = req.title.replace(/\s+/g, " ").trim();
   const body = req.body.trim();
   if (!title || !body) return { status: "refused", reason: "The title and the description must not be empty." };
   if (title.length > TITLE_MAX) return { status: "refused", reason: "The title is too long." };
+  return await heldFiling({ reporter: req.reporter, repo: req.repo, title, body }, req.destination, () => fileAsBotHeld(deps, req, hooks, title, body));
+}
+
+async function fileAsBotHeld(deps: FileDeps, req: BotRequest, hooks: Pick<FileHooks, "exec" | "now" | "judge"> & { mint?: (owner: string, repo: string) => Promise<string> }, title: string, body: string): Promise<BotResult> {
+  const { db, log } = deps;
+  const now = (hooks.now ?? Date.now)();
   const why = await botRefusal(db, req.reporter, req.repo, now);
   if (why) return { status: "refused", reason: why };
   // The slot is reserved in one statement that counts the limits again, so parallel presses never pass a limit together; every failure below frees it.
