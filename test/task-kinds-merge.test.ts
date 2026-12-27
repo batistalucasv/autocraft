@@ -99,6 +99,8 @@ test("a finding that a car base cannot be built holds only at the head it was fo
   assert.equal(unbuildableBase([found(3, "h1", { ...bad, detail: "archive too large when unpacked" })], [], base, "h1", "m1"), null, "a size refusal clears with the limit");
   const sized = "the source of demo@cccccccc is more than 1.4 MiB, over the 1 MiB source size limit (setting source_max_mib:demo)";
   assert.equal(unbuildableBase([found(4, "h1", { ...bad, detail: sized })], [], base, "h1", "m1"), null, "a size refusal worded with its size and setting clears with the limit too");
+  const broken = unbuildableBase([found(5, "h1", { ...bad, why: "broken", detail: "src/a.rs: defined twice" })], [], base, "h1", "m1");
+  assert.ok(broken?.asked, "a base that does not compile holds the PR in the queue, and nobody is asked about it");
   const asked = (head: string, defaultHead?: string) => ({
     id: 1, item, state: "withdrawn", askedAt: "2026-01-01T00:00:00Z", kind: "cannot", text: "", recommendation: [],
     cause: { kind: "cannot", head, rule: "base-unbuildable", base, ...(defaultHead ? { defaultHead } : {}) },
@@ -1158,6 +1160,19 @@ test("a car's conflict onto a base the build pods cannot have or unpack ends wit
     assert.ok(again.end === "outcome" && again.outcome === "nothing-to-do" && again.result.carBase?.base === car && again.result.carBase.why === "unbuildable", JSON.stringify(again));
     assert.equal(again.result.carBase.detail, found.carBase.detail);
     assert.equal(turns, turnsBefore, "no session runs onto a base an earlier task found unbuildable");
+    assert.equal(kept.length, keptBefore);
+    // The resolution fails to compile on errors the base has alone: the session is not sent back to fix the queue's own break, and the
+    // try ends with nothing to do. Errors the base does not have go back to it as before, and fail the try.
+    await db.prepare("DELETE FROM tasks WHERE id = 2").run();
+    const refusal2 = { step: "lint" as const, code: "clippy" as const, path: "src/alert.rs", detail: "error[E0428]: the name `alert` is defined multiple times" };
+    const failing = { ...gateSeams(checked, pushed, r.git), lint: async () => [refusal2] };
+    turns = 0;
+    const broken = await runConflict(db, onCar, run, { ...deps, gate: failing, onGitHub: async () => true, baseErrors: async (_db, _input, [p]) => [`${p!.path}: defined twice`] });
+    assert.ok(broken.end === "outcome" && broken.outcome === "nothing-to-do" && broken.result.carBase?.base === car && broken.result.carBase.why === "broken", JSON.stringify(broken));
+    assert.match(broken.result.summary, /does not compile without this pull request.*src\/alert\.rs/);
+    assert.equal(turns, 1, "the session gets no turn to repair the queue's base");
+    const own = await runConflict(db, onCar, run, { ...deps, gate: failing, onGitHub: async () => true, baseErrors: async () => [] });
+    assert.ok(own.end === "outcome" && own.outcome === "failed", JSON.stringify(own));
     assert.equal(kept.length, keptBefore);
     // What the build pods report: a commit GitHub does not have is refused for good; a server error is not.
     const answer = (status: number) => (async () => new Response(status === 404 ? null : "busy", { status })) as unknown as typeof fetch;

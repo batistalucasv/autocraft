@@ -9,6 +9,8 @@ export const FOR_GOOD = "for good: ";
  * A task that ended before its session was asked, as one whose base is gone from GitHub, does not count towards those on other commits.
  */
 export const SESSIONS = 2;
+/** The same with the sessions whose commit did not compile without the PR, which SESSIONS leaves out. */
+export const SESSIONS_AT_MOST = 3 * SESSIONS;
 /** The same when a check never appeared on a commit and nothing can start it there. */
 export const MISSING = `${FOR_GOOD}a check is missing: `;
 /** How a refusal begins when nobody was asked for an answer, so that a person does not hear of a wait for one. */

@@ -25,7 +25,7 @@ import type { Result, Rows } from "./io.ts";
 import { failedSteps, readFailure, type CheckRun } from "./logs.ts";
 import { Merger } from "./merge-tree.ts";
 import { LOCK_KEY, lockReason, pinOnlyOf, pinsOf } from "./pins.ts";
-import { BASE_REFUSED, NO_SESSION_LEFT, NOT_ASKED, SESSIONS } from "./retry.ts";
+import { BASE_REFUSED, NO_SESSION_LEFT, NOT_ASKED, SESSIONS, SESSIONS_AT_MOST } from "./retry.ts";
 import type { Answer, Built, Entry, Job, Verdict } from "./types.ts";
 import { usedBuilds } from "./view.ts";
 
@@ -249,12 +249,14 @@ async function round(reach: Reach, all: readonly Conflict[], end: (one: Conflict
     const own = sessions.filter((task) => one.bases.has(task.trigger.base ?? "") && Date.parse(task.createdAt) >= one.requestedAt);
     const isHere = (task: (typeof sessions)[number]) => task.trigger.base === one.base;
     const here = own.filter((task) => isHere(task) && task.outcome !== null && !task.result?.carBase).length;
-    const tried = own.filter((task) => asked.has(task.id)).length;
+    // A session whose base did not compile alone says nothing of the conflict, so it does not use up the PR's; they end too, so that
+    // a train that stays broken does not cost one for each commit.
+    const worked = own.filter((task) => asked.has(task.id)), tried = worked.filter((task) => task.result?.carBase?.why !== "broken").length;
     if (!live && here >= SESSIONS) return end(one, resolved(one.key, false, `${here} sessions could not resolve the conflict with the PRs before it.`));
     // A session works on the PR's head. The commit of an entry that is another one waits for a base it merges onto.
     const head = mirrored.get(refKey(repo, one.entry.pr))?.head_oid;
     const idle = head && head !== one.entry.sha ? `${NOT_ASKED}the PR has a newer commit` : live ? null
-      : tried >= SESSIONS ? `${NO_SESSION_LEFT}${tried} could not resolve the conflict`
+      : tried >= SESSIONS || worked.length >= SESSIONS_AT_MOST ? `${NO_SESSION_LEFT}${worked.length} could not resolve the conflict`
       // Another session would find the same.
       : sessions.filter((task) => isHere(task) && task.result?.carBase).length >= SESSIONS ? BASE_REFUSED : null;
     // The wait says so at once, and then the job is held as any other: a resolution may still come.

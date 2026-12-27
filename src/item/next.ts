@@ -514,7 +514,8 @@ export function nextPr(f: PrFacts): Next {
   // asked. The train found the head, or its resolution, not merging onto a car's base (MergeRefused `conflict`): a resolution is
   // made onto that base on AutoCraft's side, whatever GitHub says of the default branch. A base an earlier conflict task found
   // takes no resolution (MergeFacts.unbuildable) gets no conflict task: the first time it comes back the maintainers are asked
-  // (`cannot`, base-unbuildable), and after that the PR waits in the queue until the queue's base or its head moves.
+  // (`cannot`, base-unbuildable), and after that the PR waits in the queue until the queue's base or its head moves. A base that does
+  // not compile asks nobody: the PR waits in the queue at once.
   const ownSide = f.landing.to === "own-side";
   const resolved = resolutionHolds(f);
   const onto = f.merge.refused?.conflict;

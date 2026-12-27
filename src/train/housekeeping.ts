@@ -3,7 +3,7 @@ import type { Answer, Job, Tip, Wait } from "./types.ts";
 import { isOfCheck } from "./car-check-rules.ts";
 import { rerunOf, testsOwnCode, type Failed } from "./checks.ts";
 import { headAgrees } from "./landing.ts";
-import { hasNoSessionLeft, isBaseRefused, isMissing, isNotAsked, overdue, SESSIONS, shouldTell } from "./retry.ts";
+import { hasNoSessionLeft, isBaseRefused, isMissing, isNotAsked, overdue, shouldTell } from "./retry.ts";
 import { unexplained } from "./search.ts";
 import {
   ask, baseTrees, causes, entryOf, isLive, jobKey, logsGivenUp, logWait, mayTry, misfit, pullOf, readOf, refusedForGood, rerun, runIsOver, tell, usedNow, type View,
@@ -178,7 +178,7 @@ function tellOfConflict(v: View, wait: Wait): void {
   if (job?.kind !== "resolution" || entry?.state !== "waiting" || v.leaving.has(entry.id)) return;
   const refused = isBaseRefused(wait), conflict = job.input.key.slice(0, 10);
   const why = refused ? `the commit it met that on takes no resolution. No more sessions are started for this conflict (${conflict}) on that commit.`
-    : `${SESSIONS} sessions did not resolve that for good. No more are started for this conflict (${conflict}).`;
+    : `its sessions did not resolve that for good. No more are started for this conflict (${conflict}).`;
   const body = `#${entry.pr} (${entry.sha.slice(0, 7)}) conflicts with what comes before it in the merge train, and ${why} The PR keeps its place and is tried again on each later base.`;
   tell(v, `sessions:${entry.id}:${job.input.key}`, null, body, refused ? "its base takes no resolution" : "its sessions are used up");
 }

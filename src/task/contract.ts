@@ -77,7 +77,7 @@ export const KIND_STAGES: Record<TaskKind, readonly KindStage[]> = {
 export const SCOPE_SENTENCES: Partial<Record<TaskKind, string>> = {
   fix: "Fixes parts {parts} and nothing else.",
   "ci-fix": "Makes the failing checks pass without weakening what they test.",
-  conflict: "The PR's own change is the same as before the merge.",
+  conflict: "The PR's own change is the same as before the merge, and other code is changed only where the merged tree does not compile without it, keeping what that code does.",
   implement: "Implements the issue as planned.",
 };
 
@@ -559,10 +559,10 @@ export type TaskResult = {
   resolution?: { commit: string | null; base: string; remote?: string; branch?: string };
   /**
    * `conflict` onto a merge train car's base, outcome `nothing-to-do`: that base cannot take a resolution, because GitHub no longer
-   * has it (`gone`: the car was dissolved and its branch deleted) or the build layer refuses its source (`unbuildable`). The item's
-   * merge refusal onto that base ends, and the merge queue asks again onto its current base when it still needs a resolution.
+   * has it (`gone`: the car was dissolved and its branch deleted), the build layer refuses its source (`unbuildable`), or it does not
+   * compile without the PR (`broken`). The item's merge refusal onto that base ends, and the merge queue asks again onto its current base when it still needs a resolution.
    */
-  carBase?: { base: string; why: "gone" | "unbuildable"; detail: string };
+  carBase?: { base: string; why: "gone" | "unbuildable" | "broken"; detail: string };
   /**
    * `ci-fix` of a merge train car (TaskTrigger.carFix), outcome `pushed` with no pushed head of the PR: the fix commit on the car's
    * `tip`, on AutoCraft's branch `branch` of `remote` (owner/name) and recorded in car_fixes.

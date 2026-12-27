@@ -38,6 +38,11 @@ export function lintPlan(changedRs: string[]): TaskStep[] | null {
   return [fetch!, ...lintSteps(files)];
 }
 
+/** Fetch and clippy alone: whether a tree compiles, whatever files a change touches. */
+export function compilePlan(): TaskStep[] {
+  return [rustPlan({ test: false })[0]!, ...lintSteps([]).filter((s) => s.name === "clippy")];
+}
+
 /** The formatter and clippy steps alone, for a task that fetched and built already (fix issue's round task). */
 export function lintSteps(files: string[]): TaskStep[] {
   const named = [...new Set(files.filter((f) => f.endsWith(".rs")))].slice(0, LINT_FILES_MAX);

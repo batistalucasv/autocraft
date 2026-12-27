@@ -2886,13 +2886,13 @@ export const TASK_WINDOW = 500;
 
 /**
  * The newest done conflict task of the item that started at `head` and found car base `base` cannot be built (TaskResult.carBase
- * `unbuildable`; a `gone` end is read again live, and a size refusal clears once the source size limit covers it).
+ * `unbuildable`) or does not compile (`broken`); a `gone` end is read again live, and a size refusal clears once the source size limit covers it.
  */
 function unbuildableTask(tasks: readonly Task[], base: string, head: string): Task | null {
   let found: Task | null = null;
   for (const t of tasks) {
     const c = t.result?.carBase;
-    if (t.kind === "conflict" && t.state === "done" && t.headAtStart === head && c?.base === base && c.why === "unbuildable" && !isSourceSizeRefusal(c.detail) && (!found || t.id > found.id)) found = t;
+    if (t.kind === "conflict" && t.state === "done" && t.headAtStart === head && c?.base === base && c.why !== "gone" && !isSourceSizeRefusal(c.detail) && (!found || t.id > found.id)) found = t;
   }
   return found;
 }
@@ -2900,16 +2900,18 @@ function unbuildableTask(tasks: readonly Task[], base: string, head: string): Ta
 /**
  * MergeFacts.unbuildable for car base `base` at `head`: the newest done conflict task of the item that started at that head and
  * whose end found the base takes no resolution, and whether a `cannot` question with rule `base-unbuildable` was already asked
- * for it (any state) at that head and default branch head `defaultHead` (as causeHolds reads them). Null when no task found it.
+ * for it (any state) at that head and default branch head `defaultHead` (as causeHolds reads them). A base that does not compile is the
+ * merge queue's to replace, so nobody is asked about it: it reads as asked, and the PR waits in the queue. Null when no task found it.
  * Pure.
  */
 export function unbuildableBase(tasks: readonly Task[], questions: readonly Question[], base: string, head: string, defaultHead: string | null): UnbuildableBase | null {
   const t = unbuildableTask(tasks, base, head);
   const found = t?.result?.carBase;
   if (!t || !found) return null;
-  const asked = questions.some((q) => q.cause.kind === "cannot" && q.cause.rule === "base-unbuildable" && q.cause.base === base && q.cause.head === head
+  const why = found.why === "broken" ? "broken" : "unbuildable";
+  const asked = why === "broken" || questions.some((q) => q.cause.kind === "cannot" && q.cause.rule === "base-unbuildable" && q.cause.base === base && q.cause.head === head
     && (q.cause.defaultHead === undefined || q.cause.defaultHead === defaultHead));
-  return { base, why: "unbuildable", detail: found.detail, taskId: t.id, asked };
+  return { base, why, detail: found.detail, taskId: t.id, asked };
 }
 
 /**

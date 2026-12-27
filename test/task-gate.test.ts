@@ -2,7 +2,7 @@
 // check and the push, an exception holds only for what the instruction names, a held, cancelled or goal-less item gets no push,
 // and the real push goes to the PR's branch with the lease on the task's head only under the item core's grant.
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
@@ -16,8 +16,10 @@ import { changeContext, dependencies, gate, lease, mechanical, pushPrHead, type 
 import { writeSetting } from "../src/data/control/index.ts";
 import { createTask, MAX_PATCH_BYTES } from "../src/build/tasks.ts";
 import { cancelTasks, failQueuedTasks, loadTasks, type TaskRecord } from "../src/data/build/index.ts";
-import { awaitBuildTask, errorLines, GateCannot, licencesOnPod, LINT_STEP, lintOnPod, newErrors, readBuildTest } from "../src/task/build-check.ts";
+import { awaitBuildTask, baseCompileErrors, errorLines, GateCannot, licencesOnPod, LINT_STEP, lintOnPod, newErrors, readBuildTest } from "../src/task/build-check.ts";
+import { queryDb } from "../src/db/query-db.ts";
 import { taskEnded } from "../src/data/build/ended.ts";
+import { storeArtifact, tempPath } from "../src/build/artifacts.ts";
 import { InfraError } from "../src/effects/infra.ts";
 import { lintPlan } from "../src/task/lint/index.ts";
 import type { Exec } from "../src/github/git.ts";
@@ -596,6 +598,45 @@ test("a merge's lint time-outs count per PR head, not per default-branch parent"
   assert.ok(isLintTimeout(c.thrown), String(c.thrown));
   const detail = (c.thrown as GateCannot).cannot.detail;
   assert.ok(detail.includes(H2.slice(0, 8)) && !detail.includes(MOVED.slice(0, 8)) && detail.includes(String(b.id)) && !detail.includes(String(a.id)), `the head and the earlier task at it named in ${detail}`);
+});
+
+/** Ends lint task `id` as done, with `out` as clippy's output. */
+const clippyEnds = async (given: Db, id: number, out: string): Promise<void> => {
+  const db = queryDb(given);
+  await db.run(db.k.updateTable("build_tasks").set({ state: "running" }).where("id", "=", id));
+  const file = await tempPath(id);
+  writeFileSync(file, `${out}\n`);
+  await storeArtifact(db, id, "clippy.txt", file);
+  const steps = (await loadTasks(db, [id])).get(id)!.plan.map((one) => ({ step: one.name, exitCode: 0, durationMs: 1, timedOut: false }));
+  await db.run(db.k.updateTable("build_tasks").set({ state: "done", results: JSON.stringify(steps), ended_at: new Date().toISOString() }).where("id", "=", id));
+  await taskEnded(db, [id]);
+};
+
+test("a refused change's compile errors are the base's when a build of the base alone has them too", { timeout: 60_000 }, async () => {
+  const db = await freshLintDb();
+  const at = (file: string, detail: string) => ({ step: "lint" as const, code: "clippy" as const, path: file, line: 3, detail });
+  const twice = at("src/alert.rs", "error[E0428]: the name `alert` is defined multiple times\n --> src/alert.rs:3:1");
+  const own = at("src/lib.rs", "error[E0425]: cannot find function `area` in this scope\n --> src/lib.rs:9:1");
+  const line = (file: string, code: string, message: string) =>
+    JSON.stringify({ reason: "compiler-message", message: { level: "error", message, code: { code }, spans: [{ file_name: file, line_start: 80, line_end: 80, is_primary: true }], rendered: `error[${code}]: ${message}` } });
+  const i = { ...input(taskOf("conflict"), []), parents: [BASE] };
+  /** What is found when the base's build prints `out`; null: the build never ran. */
+  const found = async (problems: Parameters<typeof baseCompileErrors>[2], out: string | null) => {
+    const seen = baseCompileErrors(db, i, problems, lintTree());
+    const id = await queuedBy(db, seen);
+    assert.ok(!(await loadTasks(db, [id], { patch: true })).get(id)!.patch, "the base is built without the change");
+    if (out === null) await cancelTasks(db, { ids: [id] }, "mira");
+    else await clippyEnds(db, id, out);
+    return await seen;
+  };
+  const broken = line("src/alert.rs", "E0428", "the name `alert` is defined multiple times");
+  // The build that never ran is first: the next one is a task of its own.
+  assert.deepEqual(await found([twice], null), []);
+  assert.deepEqual(await found([twice, own], broken), ["src/alert.rs: the name `alert` is defined multiple times"]);
+  // The base's build is read again for the next change onto it. One that repaired the base has only its own errors left.
+  assert.deepEqual(await baseCompileErrors(db, i, [own], lintTree()), []);
+  const lint = at("src/lib.rs", "error: unused import: `x`\n  = note: `-D unused-imports` implied by `-D warnings`");
+  assert.deepEqual(await baseCompileErrors(db, { ...i, parents: [MOVED] }, [lint], lintTree()), [], "a lint of the change builds nothing");
 });
 
 test("a change too large for a build task is a problem of the change, with no build task queued", { timeout: 60_000 }, async () => {

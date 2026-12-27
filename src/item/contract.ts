@@ -1426,16 +1426,16 @@ export type MergeFacts = {
   reviewsUnread?: { failures: number; at: string } | null;
   /**
    * The car base the train found the head not merging onto (`refused.conflict.main`), when an earlier conflict task of the item,
-   * started at this head, ended finding that base cannot be built (TaskResult.carBase `unbuildable`, from the tasks table): its
+   * started at this head, ended finding that base cannot be built or does not compile (TaskResult.carBase `unbuildable`, `broken`, from the tasks table): its
    * detail and task. A `gone` end and a source size refusal do not count: both are read again. No conflict task
    * starts onto it again at that head (next.ts check 13). `asked`: a `cannot` question with rule `base-unbuildable` was already
-   * asked for that base at this head and default branch head. Absent or null: none.
+   * asked for that base at this head and default branch head; also set for a `broken` base, which asks nobody. Absent or null: none.
    */
   unbuildable?: UnbuildableBase | null;
 };
 
 /** A car base an earlier conflict task found takes no resolution (MergeFacts.unbuildable). */
-export type UnbuildableBase = { base: string; why: "unbuildable"; detail: string; taskId: number; asked: boolean };
+export type UnbuildableBase = { base: string; why: "unbuildable" | "broken"; detail: string; taskId: number; asked: boolean };
 
 /**
  * The login a merge, and the other writes made as the approver, run as: null (the app identity) when the automatic merge

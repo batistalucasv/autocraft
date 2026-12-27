@@ -22,7 +22,7 @@ import { loadLatestMainHeads } from "../data/mirror/index.ts";
 import { InfraError } from "../effects/infra.ts";
 import { slugOf } from "../owners.ts";
 import { gh } from "./review/diff.ts";
-import { artifactText, capText, changedRsFiles, FETCH_STEP, lintPlan, lintTimeoutOf, LOCKED_REFUSAL, patchRefusedOf, readLint, STEP_TAIL_BYTES, type LintRead } from "./lint/index.ts";
+import { artifactText, capText, changedRsFiles, compilePlan, FETCH_STEP, lintPlan, lintTimeoutOf, LOCKED_REFUSAL, patchRefusedOf, readLint, STEP_TAIL_BYTES, type LintRead } from "./lint/index.ts";
 import { buildManifestOf, buildTestPlanOf, DEFAULT_TOOLCHAIN, isNodeToolchain, isRustToolchain, repoToolchain, type ToolchainChoice } from "../build/toolchain-choice.ts";
 import {
   licenceKey, LOCK_SOURCE_EXIT, NODE_LICENCES_ARTIFACT, NODE_LICENCES_ERR_ARTIFACT, NODE_LINT_SCRIPTS, nodeLicencePlan, nodeLintCode, nodeLintLog, nodeLintPlan, nodePlan,
@@ -530,6 +530,34 @@ async function lint(db: Db, input: GateInput, tree: TreeReader): Promise<GatePro
   for (const f of r.findings)
     out.push({ step: "lint", code: "clippy", path: f.file, line: f.line, detail: (f.rendered || f.message).slice(0, 2000) });
   return out;
+}
+
+/** A compile error as the lint step reports it: not a lint raised to an error, which only the change's own lines are held to. */
+const compileProblem = (p: GateProblem): boolean => p.step === "lint" && p.code === "clippy" && /^error(?:\[E\d{4}\])?: /.test(p.detail) && !/`-D |clippy::/.test(p.detail);
+
+/**
+ * The compile errors among a refused change's lint `problems` that the pod's base has without the change (the same message in the
+ * same file), one line each; empty when it has none of them. The base is built alone only when the change does not compile. A build
+ * of it that could not run says nothing, so the problems stay the change's. A Node repo's lint step has compared them already.
+ */
+export async function baseCompileErrors(db: Db, input: GateInput, problems: readonly GateProblem[], tree: TreeReader): Promise<string[]> {
+  const broken = problems.filter(compileProblem);
+  if (!broken.length) return [];
+  const tc = await repoToolchain(db, input.repo);
+  if (isNodeToolchain(tc.toolchain)) return [];
+  const read = (id: number) => readLint(db, id, { against: "" });
+  let r: LintRead;
+  try {
+    const id = await queue(db, input, LINT_STEP, compilePlan(), tree, rustToolchainOf(tc), async (old) => (await read(old)).kind === "result", { base: true });
+    await awaitBuildTask(db, id);
+    r = await read(id);
+  } catch (e) {
+    if (e instanceof InfraError || e instanceof GateCannot) return [];
+    throw e;
+  }
+  if (r.kind !== "result") return [];
+  const both = r.findings.filter((f) => broken.some((p) => p.path === f.file && p.detail.includes(f.message)));
+  return [...new Set(both.map((f) => `${f.file}: ${f.message}`))];
 }
 
 /**

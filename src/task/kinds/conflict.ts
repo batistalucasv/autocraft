@@ -15,8 +15,9 @@ import { changedHunks, sameOwnDiff } from "../review/own-diff.ts";
 import { hasExtras, itemTitle, resolutionExtras, resolutionReview, resolutionReviewInput, reviewedFirst, type ResolutionReviewer } from "../review/resolution.ts";
 import {
   SCOPE_SENTENCES,
-  type GateInput, type GateProblem, type GateResult, type KindModule, type RunEnd, type SessionInput, type Task, type TaskRun,
+  type GateInput, type GateProblem, type GateResult, type KindModule, type RunEnd, type SessionInput, type Task, type TaskResult, type TaskRun,
 } from "../contract.ts";
+import { baseCompileErrors } from "../build-check.ts";
 import { changeContext, gate, gateDeps, isNodeRepo, lease, mechanical, pushResolution, type GateDeps, type ResolutionPush } from "../gate.ts";
 import { runTask, type SessionDeps } from "../session.ts";
 import { workspaceDeps, type WorkspaceDeps } from "../workspace.ts";
@@ -119,6 +120,8 @@ export type ConflictDeps = MergeDeps & {
   onGitHub?: CommitRead;
   /** The dependency versions the merge train sets on a resolution on its side (`pinsOfTrain`). */
   pins?: (db: Db, repo: string, side: MergeSide, files: string[]) => Promise<RepinTarget[]>;
+  /** The compile errors of a refused resolution that its car's base has alone (`baseCompileErrors`). */
+  baseErrors?: (db: Db, input: GateInput, problems: readonly GateProblem[]) => Promise<string[]>;
   /** The review of a resolution kept for a merge batch that adds lines beyond taking one side (`resolutionReview`). */
   resolutionReview?: ResolutionReviewer;
 };
@@ -163,25 +166,28 @@ async function goneFromGitHub(db: Db, repo: string, base: string, onGitHub: Comm
   return await onGitHub(repo, base) === false && !(await loadTrain(db, repo)).cars.some((c) => c.tip === base);
 }
 
+type CarBaseWhy = NonNullable<TaskResult["carBase"]>["why"];
+
 /** A conflict onto a merge train car's base that cannot take a resolution (`TaskResult.carBase`): nothing to do onto it. */
-function carBaseEnd(base: string, why: "gone" | "unbuildable", detail: string): RunEnd {
-  const summary = `The merge queue's car base ${short(base)} ${why === "gone" ? detail : `cannot be built in AutoCraft (${detail})`}: the merge queue asks again onto its current base.`;
+function carBaseEnd(base: string, why: CarBaseWhy, detail: string): RunEnd {
+  const what = why === "gone" ? detail : why === "broken" ? `does not compile without this pull request (${detail})` : `cannot be built in AutoCraft (${detail})`;
+  const summary = `The merge queue's car base ${short(base)} ${what}: the merge queue asks again onto its current base.`;
   return { end: "outcome", outcome: "nothing-to-do", result: { summary, carBase: { base, why, detail } } };
 }
 
 /**
- * The detail of an earlier conflict task of the item whose gate's build found car base `base` cannot be built (TaskResult.carBase
- * `unbuildable`): a source refused for good stays refused, so no session runs onto it again. Null when none did. A `gone` end does
+ * The end of an earlier conflict task of the item whose gate's build found car base `base` cannot be built (TaskResult.carBase
+ * `unbuildable`) or does not compile (`broken`): neither changes for a commit, so no session runs onto it again. Null when none did. A `gone` end does
  * not count: whether GitHub has the base is read again live, as a car's CI start can push it later. Nor does a size refusal: it
  * clears once the repo's source size limit covers the source.
  */
-async function unbuildableBefore(db: Db, task: Task, base: string): Promise<string | null> {
+async function unbuildableBefore(db: Db, task: Task, base: string): Promise<TaskResult["carBase"] | null> {
   let found: Task | null = null;
   for (const t of await tasksOf(db, task.item)) {
     const c = t.result?.carBase;
-    if (t.id !== task.id && t.kind === "conflict" && t.state === "done" && c?.base === base && c.why === "unbuildable" && !isSourceSizeRefusal(c.detail) && (!found || t.id > found.id)) found = t;
+    if (t.id !== task.id && t.kind === "conflict" && t.state === "done" && c?.base === base && c.why !== "gone" && !isSourceSizeRefusal(c.detail) && (!found || t.id > found.id)) found = t;
   }
-  return found?.result?.carBase?.detail ?? null;
+  return found?.result?.carBase ?? null;
 }
 
 /** Conflict markers in the merge's conflicted files that the resolved commit still has (more than the head's own file has). */
@@ -218,7 +224,7 @@ export async function markersLeft(side: MergeSide, commit: string, files: string
  *
  * A merge train car's conflict (`trigger.base`) is resolved onto that car's base in place of the default branch head, and the
  * resolution is kept for that base: the car builder (src/merge/train/build.ts) looks it up by head and base. A car base the build
- * pods cannot download (gone from GitHub) or unpack (its source refused for good) takes no resolution: the task ends with nothing
+ * pods cannot download (gone from GitHub) or unpack (its source refused for good), or that does not compile without the PR, takes no resolution: the task ends with nothing
  * to do and names it (`carBase`), before the session when GitHub lacks it or an earlier conflict task of the item found the gate's
  * build refuses that base's source, else when the gate's build is refused.
  *
@@ -250,7 +256,7 @@ export async function runConflict(db: Db, task: Task, run: TaskRun, deps: Confli
       const at = await carBase(db, side, task.item.repo, car, deps.onGitHub ?? commitOnGitHub);
       if ("gone" in at) return carBaseEnd(car, "gone", at.gone);
       const stored = await unbuildableBefore(db, task, car);
-      if (stored) return carBaseEnd(car, "unbuildable", stored);
+      if (stored) return carBaseEnd(car, stored.why, stored.detail);
       side = at;
     }
     const m = await mergeDefault(side);
@@ -326,16 +332,25 @@ export async function runConflict(db: Db, task: Task, run: TaskRun, deps: Confli
     },
   } : {};
   /** Why the car base takes no resolution, once the gate's build found it. */
-  let unbuildable: { why: "gone" | "unbuildable"; detail: string } | null = null;
+  let unbuildable: { why: CarBaseWhy; detail: string } | null = null;
+  const baseErrors = deps.baseErrors ?? (async (d: Db, i: GateInput, problems: readonly GateProblem[]) => await baseCompileErrors(d, i, problems, await gd.tree(i)));
   // The gate's own seams when the caller gave them (the task step does), so the steps this kind drops are dropped; a session's
   // gate alone is a test's whole gate. A gate build of the resolution is the car base with the resolution as its patch, so a
   // source the build layer refused for good is the car base's (the PR's own change is in the patch, refused apart): a base no
   // build can start from takes no resolution, and the try ends with nothing to do at the lease, which no retry changes. A download
   // that found no commit means that only when GitHub itself says so and no live car will push it: the anonymous download also
-  // misses a car tip not pushed yet and every commit of a private repository, which stay the layer's failure and are retried.
+  // misses a car tip not pushed yet and every commit of a private repository, which stay the layer's failure and are retried. A
+  // resolution that fails on compile errors the car base has alone ends the same way: they are the queue's, not this PR's.
   const judge = async (d: Db, resolved: GateInput, over: Partial<GateDeps>): Promise<GateResult> => {
     const input = pins.length ? { ...resolved, carPins: pins } : resolved;
     const r = deps.gate || !deps.session.gate ? await gate(d, input, { ...gd, ...push, ...over }) : await deps.session.gate(d, input);
+    if (!r.pass && car && r.step === "lint" && !r.infra && !r.cannot) {
+      const errors = await baseErrors(d, input, r.problems);
+      if (errors.length) {
+        unbuildable = { why: "broken", detail: errors.join("; ").slice(0, 1000) };
+        return { pass: false, step: "lease", problems: [{ step: "lease", code: "base-unbuildable", detail: `the merge queue's car base ${short(s.defaultHead)} does not compile without this pull request: ${unbuildable.detail}` }] };
+      }
+    }
     const source = !r.pass && car ? r.infra?.source : undefined;
     if (!source || source.commit !== s.defaultHead) return r;
     if (source.missing && !await goneFromGitHub(d, task.item.repo, source.commit, deps.onGitHub ?? commitOnGitHub)) return r;
@@ -370,7 +385,7 @@ export async function runConflict(db: Db, task: Task, run: TaskRun, deps: Confli
     return await judge(d, judged, own ? { pushCheck: reviewed(gd.pushCheck) } : {});
   };
   const end = await runTask(db, task, run, kind, { ...deps.session, workspace, gate: gateOf });
-  const refusedBase = unbuildable as { why: "gone" | "unbuildable"; detail: string } | null;
+  const refusedBase = unbuildable as { why: CarBaseWhy; detail: string } | null;
   if (car && refusedBase !== null && end.end === "outcome" && end.outcome === "nothing-to-do") return carBaseEnd(car, refusedBase.why, refusedBase.detail);
   const refusedOwn = ownDenied as string | null;
   if (refusedOwn !== null && !(end.end === "outcome" && end.outcome === "pushed")) {

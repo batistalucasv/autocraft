@@ -269,6 +269,28 @@ test("a base that takes no resolution is told once, and a session whose work it 
   assert.deepEqual([(await t.sessions(1)).length, told.length], [4, 1]);
 });
 
+test("a session onto a base that does not compile uses up none of the conflict's two, but a train that stays broken gets no session for ever", async () => {
+  const t = await setup(1), w = waiting(t);
+  let job: Awaited<ReturnType<typeof w.asked<"resolution">>> | undefined, said: Done | null = null, ran = 0;
+  for (; ran < 20; ran++) {
+    const base = t.car("one");
+    await w.built(base);
+    if (!job) w.jobs.push(job = await w.asked("resolution", base));
+    const { done } = await w.start(job, base);
+    said = null;
+    void done.then((is) => { said = is; });
+    const task = await t.until("a session, or the end of them", async () => (await t.sessions(1))[ran] ?? said);
+    if ("is" in task) break;
+    await t.ask(task);
+    // The base goes out of use before its session ends.
+    await t.db.prepare("DELETE FROM train_waits").run();
+    await done;
+    await moveTask(t.db, task.id, ["queued", "running"], { ...nothing, result: { summary: "broken", carBase: { base, why: "broken", detail: "defined twice" } }, at: new Date().toISOString() });
+  }
+  assert.ok(ran > 2, `${ran} sessions`);
+  assert.match(JSON.stringify(said), /no session is left/);
+});
+
 test("a resolution with which a build met the conflict again counts no more: another session is asked for, and its work goes into the next build", async () => {
   const t = await setup(1), w = waiting(t), [one, two, three] = [t.car("one"), t.car("one"), t.car("one")];
   const { key } = (await w.built(one)).conflicts[0]!, first = await w.asked("resolution", one);

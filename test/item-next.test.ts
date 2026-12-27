@@ -3,7 +3,7 @@
 import { TAKEOVER_READING } from "../src/task/takeover-text.ts";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AUTO_RULE, INFRA_RECHECK_MS, itemId, OWN_CI_BACKOFF_MS, OWN_CI_RERUNS, WAIT_KINDS, type Facts, type IssueFacts, type ItemRow, type Next, type PrFacts, type Question } from "../src/item/contract.ts";
+import { AUTO_RULE, INFRA_RECHECK_MS, itemId, OWN_CI_BACKOFF_MS, OWN_CI_RERUNS, WAIT_KINDS, type Facts, type IssueFacts, type ItemRow, type Next, type PrFacts, type Question, type UnbuildableBase } from "../src/item/contract.ts";
 import { causeHolds, keptBeside, next, outsideReadEffect, queuedHold } from "../src/item/next.ts";
 import { sameQuestion } from "../src/item/questions.ts";
 import { CI_CHECK_NAME } from "../src/autoci/report.ts";
@@ -312,8 +312,8 @@ describe("next() on a pull request", () => {
   test("a car base an earlier conflict task found takes no resolution starts no conflict task: the maintainers are asked once, then the PR waits in the queue", () => {
     const covered = { ...pr().review, finalCovered: true };
     const refused = { reason: "does not merge onto fff6666", canClear: true, at: "2026-11-29T09:40:00.000Z", conflict: { main: "fff6666", commit: null } };
-    const found = { base: "fff6666", why: "unbuildable" as const, detail: "symlink to an absolute path: /srv/app/node_modules", taskId: 61, asked: false };
-    const at = (unbuildable: typeof found | null, o: { refusedOnto?: string; head?: string; defaultHead?: string } = {}) => pr({
+    const found: UnbuildableBase = { base: "fff6666", why: "unbuildable", detail: "symlink to an absolute path: /srv/app/node_modules", taskId: 61, asked: false };
+    const at = (unbuildable: UnbuildableBase | null, o: { refusedOnto?: string; head?: string; defaultHead?: string } = {}) => pr({
       row: approved(), review: covered,
       github: { ...pr().github, ...(o.head ? { head: o.head } : {}), defaultHead: o.defaultHead ?? "m1" },
       merge: { ...pr().merge, refused: { ...refused, conflict: { main: o.refusedOnto ?? "fff6666", commit: null } }, unbuildable },
