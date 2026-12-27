@@ -920,6 +920,24 @@ test("an approved item's full review plans the findings its recommendation fixes
   assert.equal(fix([1, 4], cannot).asks.length, 0, "a blocker beside it is tried alone first before the protected file is asked about");
 });
 
+test("a conflict task that found the car's base does not compile keeps the refusal onto it, and the queue's next ask replaces it", () => {
+  const by = { login: "mira", at: T0, via: "github" as const };
+  const base = "fff6666";
+  const refused = { head: "h1", at: T0, reason: "does not merge", canClear: true, conflict: { main: base, commit: null } };
+  const held = rowOf(1, { state: "working", goal: "merge", started: by, approved: by, acceptedHead: "h1", mergeRefused: refused });
+  const task: Task = {
+    id: 9, item: key(1), kind: "conflict", scope: null, pushes: true, trigger: { base }, headAtStart: "h1", instruction: null, requestedBy: null,
+    state: "running", outcome: null, result: null, pushedHead: null, tries: 0, infraFailures: 0, notBefore: null, sessionId: null, createdAt: T0, endedAt: null,
+  };
+  const ended = (why: "gone" | "unbuildable" | "broken") => applyIntent(held, { item: key(1), at: at(5), kind: "run-ended", taskId: 9, runId: 1 },
+    { facts: null, task, end: { end: "outcome", outcome: "nothing-to-do", result: { summary: why, carBase: { base, why, detail: "" } } } }).row;
+  for (const why of ["gone", "unbuildable"] as const) assert.equal(ended(why).mergeRefused, null, why);
+  const kept = ended("broken");
+  assert.equal(kept.mergeRefused?.conflict?.main, base);
+  const next = applyIntent(kept, { item: key(1), at: at(9), kind: "merge-event", event: { kind: "needs-resolution", item: key(1), head: "h1", base: "ddd4444" } }, { facts: null }).row;
+  assert.equal(next.mergeRefused?.conflict?.main, "ddd4444");
+});
+
 test("a pre-merge review plans its blocking and in-file findings, and a failed fix-up check sends one more fix before it asks", () => {
   const by = { login: "mira", at: T0, via: "github" as const };
   const task = (scope: Task["scope"], trigger: Task["trigger"] = {}): Task => ({

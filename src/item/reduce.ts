@@ -1223,8 +1223,10 @@ function onRunEnd(it: Intent, task: Task, end: Exclude<RunEnd, CancelledEnd>, tr
       // Parts whose code is not in the PR's own diff leave the fix as follow-ups; the parts that stay planned get a fresh fix.
       if (task.kind === "fix" && result.notInPr?.length) listNotInPr(row, task, result.notInPr);
       // A car base that takes no resolution (gone from GitHub, or its source refused): the refusal onto it ends, so the same
-      // conflict does not start again, and the PR goes back to the merge queue, which asks again onto its current base.
-      if (task.kind === "conflict" && result.carBase && row.mergeRefused?.conflict?.main === result.carBase.base) row.mergeRefused = null;
+      // conflict does not start again, and the PR goes back to the merge queue, which asks again onto its current base. The refusal onto
+      // a base that does not compile stays until that ask replaces it: it is what keeps a PR that GitHub calls conflicting waiting in the
+      // queue instead of starting work onto the default branch (next.ts check 13, MergeFacts.unbuildable).
+      if (task.kind === "conflict" && result.carBase && result.carBase.why !== "broken" && row.mergeRefused?.conflict?.main === result.carBase.base) row.mergeRefused = null;
       // A fix that found its parts already made at this head marks them fixed there, as a push would. A part the check of an
       // earlier fix-up found not made (checkFailed) is fixed on that claim too, and owes a fix-check of the claim at the head
       // (src/item/facts.ts fixCheckOf): the check reads the tree and settles which of the two readings holds (fixCheckEnds).

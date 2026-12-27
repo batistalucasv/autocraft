@@ -560,7 +560,8 @@ export type TaskResult = {
   /**
    * `conflict` onto a merge train car's base, outcome `nothing-to-do`: that base cannot take a resolution, because GitHub no longer
    * has it (`gone`: the car was dissolved and its branch deleted), the build layer refuses its source (`unbuildable`), or it does not
-   * compile without the PR (`broken`). The item's merge refusal onto that base ends, and the merge queue asks again onto its current base when it still needs a resolution.
+   * compile without the PR (`broken`). The item's merge refusal onto that base ends (on `broken` it stays until the next ask replaces it),
+   * and the merge queue asks again onto its current base when it still needs a resolution.
    */
   carBase?: { base: string; why: "gone" | "unbuildable" | "broken"; detail: string };
   /**
