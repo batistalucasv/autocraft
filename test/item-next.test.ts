@@ -327,6 +327,13 @@ describe("next() on a pull request", () => {
     const conflicting = at({ ...found, why: "broken", asked: true });
     const still = decide({ ...conflicting, landing: { to: "own-side", why: "edits-off", resolution: null }, merge: { ...conflicting.merge, mergeable: "conflicting" } });
     assert.equal(still.type, "merge", `a base that does not compile starts no task onto the default branch: ${still.why}`);
+    // GitHub runs no CI on a conflicting fork PR; the refusal names the resolution made on AutoCraft's side before.
+    const forked = decide({
+      ...conflicting, github: { ...conflicting.github, fork: true }, ci: { ...conflicting.ci, state: "unreported", total: 0 },
+      landing: { to: "own-side", why: "edits-off", resolution: { commit: "eee5555", at: "2026-11-29T09:30:00.000Z" } as PrFacts["landing"]["resolution"] },
+      merge: { ...conflicting.merge, mergeable: "conflicting", refused: { ...refused, conflict: { main: "fff6666", commit: "eee5555" } } },
+    });
+    assert.equal(forked.type, "merge", `a fork's head with no CI keeps its place in the queue: ${forked.why}`);
     const other = decide(at({ ...found, base: "ddd4444" }));
     assert.ok(other.type === "start-task" && other.task.kind === "conflict" && other.task.trigger.base === "fff6666", "another base's finding holds nothing");
 

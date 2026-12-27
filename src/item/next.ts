@@ -553,8 +553,8 @@ export function nextPr(f: PrFacts): Next {
   // A landing on AutoCraft's side means the PR's own CI tested a default branch the branch cannot take, so its car tests the PR on
   // the current one instead (19). Its own red CI starts no CI fix; a failure in the car does (18a). A resolved PR's own CI still
   // has to pass, except a fork's with no CI at its head (GitHub runs none on a conflicting PR): its car's own run tests the exact
-  // commit that lands.
-  const forkUnrun = resolved && f.github.fork && noCheckReported(ci);
+  // commit that lands. So does a fork's held for a queue base that does not compile, which keeps its place in the queue.
+  const forkUnrun = (resolved || unbuildable?.why === "broken") && f.github.fork && noCheckReported(ci);
   const own = forkUnrun ? null : ownCi(f, ownSide);
   // In a car at this head, a CI of its own that shows no new failure of the PR's (OwnCi `open`) does not take the PR out: the car
   // tests the head on the current default branch, and its run decides. The reruns that CI needs are sent all the same. Checks read at a
