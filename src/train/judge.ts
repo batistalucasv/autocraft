@@ -256,7 +256,8 @@ async function round(reach: Reach, all: readonly Conflict[], end: (one: Conflict
     // A session works on the PR's head. The commit of an entry that is another one waits for a base it merges onto.
     const head = mirrored.get(refKey(repo, one.entry.pr))?.head_oid;
     const idle = head && head !== one.entry.sha ? `${NOT_ASKED}the PR has a newer commit` : live ? null
-      : tried >= SESSIONS || worked.length >= SESSIONS_AT_MOST ? `${NO_SESSION_LEFT}${worked.length} could not resolve the conflict`
+      : tried >= SESSIONS ? `${NO_SESSION_LEFT}${tried} could not resolve the conflict`
+      : worked.length >= SESSIONS_AT_MOST ? `${NO_SESSION_LEFT}${worked.length - tried} of ${worked.length} met a base that does not compile`
       // Another session would find the same.
       : sessions.filter((task) => isHere(task) && task.result?.carBase).length >= SESSIONS ? BASE_REFUSED : null;
     // The wait says so at once, and then the job is held as any other: a resolution may still come.

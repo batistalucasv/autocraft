@@ -1171,6 +1171,16 @@ test("a car's conflict onto a base the build pods cannot have or unpack ends wit
     assert.ok(broken.end === "outcome" && broken.outcome === "nothing-to-do" && broken.result.carBase?.base === car && broken.result.carBase.why === "broken", JSON.stringify(broken));
     assert.match(broken.result.summary, /does not compile without this pull request.*src\/alert\.rs/);
     assert.equal(turns, 1, "the session gets no turn to repair the queue's base");
+    // An earlier head's finding holds nothing: a new head can repair the base. At this head no session runs again.
+    const was = { summary: "broken", carBase: { base: car, why: "broken", detail: "defined twice" } };
+    for (const [head, more] of [["e".repeat(40), 1], [r.conflicting, 0]] as const) {
+      await db.prepare("INSERT INTO tasks (id, repo, number, kind, pushes, state, outcome, result, head_at_start, created_at, ended_at) VALUES (3, 'demo', 7, 'conflict', 1, 'done', 'nothing-to-do', ?, ?, ?, ?)")
+        .run(JSON.stringify(was), head, run.claimedAt, run.claimedAt);
+      turns = 0;
+      await runConflict(db, onCar, run, { ...deps, gate: failing, onGitHub: async () => true, baseErrors: async () => ["src/alert.rs: defined twice"] });
+      assert.equal(turns, more, `found at ${head === r.conflicting ? "this" : "an earlier"} head`);
+      await db.prepare("DELETE FROM tasks WHERE id = 3").run();
+    }
     const own = await runConflict(db, onCar, run, { ...deps, gate: failing, onGitHub: async () => true, baseErrors: async () => [] });
     assert.ok(own.end === "outcome" && own.outcome === "failed", JSON.stringify(own));
     assert.equal(kept.length, keptBefore);

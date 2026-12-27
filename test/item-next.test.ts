@@ -324,6 +324,9 @@ describe("next() on a pull request", () => {
     assert.match(ask.ask.text, /symlink to an absolute path/);
     const held = decide(at({ ...found, asked: true }));
     assert.ok(held.type === "merge" && /fff6666/.test(held.why), `asked once: the PR waits in the queue (${held.type}: ${held.why})`);
+    const conflicting = at({ ...found, why: "broken", asked: true });
+    const still = decide({ ...conflicting, landing: { to: "own-side", why: "edits-off", resolution: null }, merge: { ...conflicting.merge, mergeable: "conflicting" } });
+    assert.equal(still.type, "merge", `a base that does not compile starts no task onto the default branch: ${still.why}`);
     const other = decide(at({ ...found, base: "ddd4444" }));
     assert.ok(other.type === "start-task" && other.task.kind === "conflict" && other.task.trigger.base === "fff6666", "another base's finding holds nothing");
 

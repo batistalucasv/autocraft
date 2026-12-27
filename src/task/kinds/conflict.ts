@@ -177,7 +177,8 @@ function carBaseEnd(base: string, why: CarBaseWhy, detail: string): RunEnd {
 
 /**
  * The end of an earlier conflict task of the item whose gate's build found car base `base` cannot be built (TaskResult.carBase
- * `unbuildable`) or does not compile (`broken`): neither changes for a commit, so no session runs onto it again. Null when none did. A `gone` end does
+ * `unbuildable`) or does not compile (`broken`): neither changes for a commit, so no session runs onto it again (at
+ * the same head only for `broken`: a new head can repair the base). Null when none did. A `gone` end does
  * not count: whether GitHub has the base is read again live, as a car's CI start can push it later. Nor does a size refusal: it
  * clears once the repo's source size limit covers the source.
  */
@@ -185,7 +186,7 @@ async function unbuildableBefore(db: Db, task: Task, base: string): Promise<Task
   let found: Task | null = null;
   for (const t of await tasksOf(db, task.item)) {
     const c = t.result?.carBase;
-    if (t.id !== task.id && t.kind === "conflict" && t.state === "done" && c?.base === base && c.why !== "gone" && !isSourceSizeRefusal(c.detail) && (!found || t.id > found.id)) found = t;
+    if (t.id !== task.id && t.kind === "conflict" && t.state === "done" && c?.base === base && c.why !== "gone" && !isSourceSizeRefusal(c.detail) && (c.why !== "broken" || t.headAtStart === task.headAtStart) && (!found || t.id > found.id)) found = t;
   }
   return found?.result?.carBase ?? null;
 }

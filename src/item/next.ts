@@ -525,7 +525,8 @@ export function nextPr(f: PrFacts): Next {
   // An update that found the default branch not merging cleanly (Tries.unclean) counts as a conflict: GitHub's mergeability lags
   // behind the default branch, or is unknown.
   const unclean = uncleanAtDefault(f);
-  if ((f.merge.mergeable === "conflicting" || unclean) && !resolved) {
+  // A PR held for a queue base that does not compile starts none onto the default branch either: the queue asks again onto its next base.
+  if ((f.merge.mergeable === "conflicting" || unclean) && !resolved && unbuildable?.why !== "broken") {
     if (ownSide) return ownSideConflict(f, null);
     // When GitHub calls the PR conflicting, any unclean update starts the fix, whatever default head it fetched (the poll may not
     // have read it yet); the base check applies only when GitHub does not say conflicting.
