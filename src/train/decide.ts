@@ -4,6 +4,7 @@ import type { Action, BuildInput, Built, Car, Commit, Entry, Exit, RetireCause, 
 import { WEIGHT_DEFAULT } from "../item/contract.ts";
 import { neededOn } from "./attempts.ts";
 import { askCarChecks, heldFrom, isCarCheck, outByCheck } from "./car-check-rules.ts";
+import { askCarMends } from "./car-mend-rules.ts";
 import { askCarReads } from "./car-read-rules.ts";
 import { readIsComing, readMayStillCome, withReads } from "./car-read-verdicts.ts";
 import { askLineLook } from "./line-look-rules.ts";
@@ -42,6 +43,7 @@ export function decide(s: Snapshot, now: number): Action[] {
   keepHouse(v, (at) => mayLand(v, at).is === "stale");
   // After every rule, so that none of them sees it.
   askCarReads(v);
+  askCarMends(v);
   askLineLook(v);
   return v.acts;
 }

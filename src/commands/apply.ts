@@ -220,12 +220,12 @@ const CARRY_KINDS: ReadonlySet<TaskKind> = new Set<TaskKind>(["fix", "ci-fix", "
 /**
  * The spec as a task is made from it: a pushing work task carries the item's kept answers (TaskTrigger.answers), without one its
  * own instruction holds already (a task run again with that answer, a `do` in the answer's words). A car's CI fix works on other
- * PRs' code too, so it carries none. Pure; the one place both the session's prompt and the gate get them from.
+ * PRs' code too, so it carries none; nor does the repair of a merge in a car, whose limits no person's words widen (TaskTrigger.carMend). Pure; the one place both the session's prompt and the gate get them from.
  */
 export function withAnswers(spec: TaskSpec, row: Pick<ItemRow, "answers">): TaskSpec {
   const own = spec.instruction ?? "";
   const answers = (row.answers ?? []).filter((a) => a.questionId === null || a.questionId !== spec.trigger.questionId).filter((a) => !own.includes(a.words.trim()));
-  if (!spec.pushes || !CARRY_KINDS.has(spec.kind) || spec.trigger.carFix || !answers.length) return spec;
+  if (!spec.pushes || !CARRY_KINDS.has(spec.kind) || spec.trigger.carFix || spec.trigger.carMend || !answers.length) return spec;
   return { ...spec, trigger: { ...spec.trigger, answers: answers.map((a) => ({ login: a.login, words: a.words })) } };
 }
 

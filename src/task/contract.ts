@@ -1,6 +1,6 @@
 // Core v2 contract: tasks (design 3). Every model step is a task on one primitive, the item session; eight kinds; five
 // outcomes; one gate for every push; one retry rule. Types only, plus the constant tables the design fixes.
-import type { By, CannotRule, ItemKey, ItemRow, Part, Question, StandingReview } from "../item/contract.ts";
+import type { By, CannotRule, CarMendAsk, ItemKey, ItemRow, Part, Question, StandingReview } from "../item/contract.ts";
 import type { Command } from "../commands/contract.ts";
 import type { Db } from "../db/index.ts";
 import type { GateDeps } from "./gate.ts";
@@ -251,6 +251,14 @@ export type TaskTrigger = {
    * the merged tree, so they travel here and never in the instruction, which the gate reads as a person's words.
    */
   lintRefused?: { base: string; problems: string[] };
+  /**
+   * `conflict` with `batchResolve` and `base` that repairs the PR's merge in a red merge train car (MergeEvent `needs-car-mend`): the
+   * seed is the car's merge commit `merged` of the head onto `base`, which fails with `errors`; the session gets them, the failed `log`
+   * and the verdict's `diagnosis`, and may change at most MEND_LINES lines against that merge, only in `files`, with no lint silenced
+   * (src/train/car-mend-limits.ts). The repair is reviewed, pushed to AutoCraft's own branch (carMendBranch) and kept in the result, never
+   * as the PR's resolution. `key`: the train's job. Its tries count apart (`conflict:mend`), and it asks nobody.
+   */
+  carMend?: CarMendAsk;
   /**
    * `update` next() started after a CI fix found the failure not the PR's (check 17): the default branch's head the mirror read
    * then. One such update runs per PR head and default-branch head.
@@ -573,6 +581,11 @@ export type TaskResult = {
    * `tip`, on AutoCraft's branch `branch` of `remote` (owner/name) and recorded in car_fixes.
    */
   carFix?: { commit: string; tip: string; remote?: string; branch?: string };
+  /**
+   * `conflict` that repairs the PR's merge in a red car (TaskTrigger.carMend), outcome `pushed` with no pushed head of the PR: the repaired
+   * merge commit (parents head and `base`) on AutoCraft's branch `branch` of `remote`, and the lines it changes against the car's merge.
+   */
+  carMend?: { commit: string; base: string; remote?: string; branch?: string; lines: number };
   /**
    * `ci-fix` of a merge train car (TaskTrigger.carFix): the session's verdict on the failure, which the train acts on (failure.ts):
    * `fix` (outcome pushed), `flake`, `culprits` (the car's PRs whose own change causes it) or `unclear`. `ran`: the commands it ran in

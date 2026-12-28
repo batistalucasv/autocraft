@@ -63,7 +63,7 @@ export function verdictOf(answer: CulpritAnswer | null, entries: readonly Entry[
 }
 
 /** The failed steps of the check on GitHub that failed in the way asked about. */
-async function failedLog(reach: Reach, input: Of<"diagnosis">["input"]): Promise<Answer<CulpritCheck["steps"]>> {
+export async function failedLog(reach: Reach, input: Of<"diagnosis">["input"]): Promise<Answer<CulpritCheck["steps"]>> {
   const runs = await readAttempts(reach, input.sha);
   if (runs.is !== "known") return runs;
   // A rerun may have failed in another way since the question was asked, and its log would answer another question.
@@ -243,10 +243,11 @@ async function round(reach: Reach, all: readonly Conflict[], end: (one: Conflict
     if (fits.is !== "known") return end(one, fits);
     if (fits.value === "yes") return end(one, resolved(one.key, true, "resolved by a session"));
     if (fits.value === "person") return end(one, resolved(one.key, false, "its resolution writes a file that only a person may write"));
-    const sessions = (tasks.get(`${repo}#${one.entry.pr}`) ?? []).filter((task) => task.kind === "conflict");
+    // The repair of its merge in a red car (TaskTrigger.carMend) is no session of a conflict; it still is the PR's one session at a time.
+    const all = (tasks.get(`${repo}#${one.entry.pr}`) ?? []).filter((task) => task.kind === "conflict"), sessions = all.filter((task) => !task.trigger.carMend);
     // A PR has one session at a time. An ask while it works on another conflict is stored as refused without a resolution, and the
     // one it makes then counts as the answer to this conflict too. Of two conflicts that wait, the newer is asked for.
-    const live = sessions.some((task) => task.state === "queued" || task.state === "running");
+    const live = all.some((task) => task.state === "queued" || task.state === "running");
     const own = sessions.filter((task) => countsAsTry(task) && one.bases.has(task.trigger.base ?? "") && Date.parse(task.createdAt) >= one.requestedAt);
     const isHere = (task: (typeof sessions)[number]) => task.trigger.base === one.base;
     const here = own.filter((task) => isHere(task) && task.outcome !== null && !task.result?.carBase).length;

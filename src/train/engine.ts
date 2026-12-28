@@ -246,6 +246,15 @@ export async function setLineLook(db: Db, repo: string, mode: "off" | "watch", b
   await saveSettings(db, [{ key: REPO_SETTINGS.mergeLineLook.name, repo, value: mode === "off" ? null : mode }], by, { action: "merge-line-look", target: repo, details: { was, mode } });
   await wakeMergeLane(db, repo, iso(Date.now()));
 }
+/** Whether a small error of a red car is repaired in the merge of the pull request it is blamed on (src/train/car-mend-rules.ts). */
+export async function carMendOf(db: Db, repo: string): Promise<"off" | "watch"> {
+  return (await storedConfig(db, [settingKey(REPO_SETTINGS.mergeCarMend.name, repo)])).repo(repo).mergeCarMend;
+}
+export async function setCarMend(db: Db, repo: string, mode: "off" | "watch", by: string): Promise<void> {
+  const was = await carMendOf(db, repo);
+  await saveSettings(db, [{ key: REPO_SETTINGS.mergeCarMend.name, repo, value: mode === "off" ? null : mode }], by, { action: "merge-car-mend", target: repo, details: { was, mode } });
+  await wakeMergeLane(db, repo, iso(Date.now()));
+}
 export async function setCarRead(db: Db, repo: string, mode: "off" | "watch" | "on", by: string): Promise<void> {
   const was = await carReadOf(db, repo);
   await saveSettings(db, [{ key: REPO_SETTINGS.mergeCarRead.name, repo, value: mode === "off" ? null : mode }], by, { action: "merge-car-read", target: repo, details: { was, mode } });

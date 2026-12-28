@@ -1,7 +1,7 @@
 // What the merge train tells the item core. The reducer applies each event to its item (`merge-event`); nothing else in the train
 // writes item state. The batch-era events `held`, `behind-car` and `failed-alone` are gone: there is no direct merge to hold, a
 // stacked car does not wait behind the one below, and a culprit is `ejected`.
-import type { FailingTest, ItemKey, LandedVersion } from "../../item/contract.ts";
+import type { CarMendAsk, FailingTest, ItemKey, LandedVersion } from "../../item/contract.ts";
 import type { EjectSource, QueueWait } from "./types.ts";
 
 /** The runner job a merge pass runs in: its id and resume count (jobs.resumes) at the pass. */
@@ -54,6 +54,15 @@ export type MergeEvent =
    * merge in the car), which the car builder merges in its place. Nothing is pushed to its branch.
    */
   | { kind: "needs-car-fix"; item: ItemKey; head: string; car: number; tip: string; base: string; prs: number[]; failing: FailingTest[] }
+  /**
+   * The new train's red car with tip `tip` fails with small errors that a sure verdict blames on the PR at `head` alone: the core starts the
+   * one repair of the PR's merge in that car (a conflict task with TaskTrigger.carMend), keyed `key` (the train's job), unless one with that
+   * key exists. `base`: the car's commit below the merge, `merged`: the merge commit, `files`: those the repair may change. Nothing is pushed
+   * to the PR's branch.
+   */
+  | ({ kind: "needs-car-mend"; item: ItemKey; head: string } & CarMendAsk)
+  /** The train stopped waiting for the repair `key` (`reason`): the core cancels its session if it still runs. */
+  | { kind: "car-mend-ended"; item: ItemKey; head: string; key: string; reason: string }
   /** Car `car` stopped waiting for its triage (`reason`): the core cancels the task if it still runs, and the ask ends. */
   | { kind: "car-fix-ended"; item: ItemKey; head: string; car: number; reason: string }
   /** The PR's place changed (queue wait, or car n of m and minutes left); the core's wait and status read it. */

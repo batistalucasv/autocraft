@@ -188,6 +188,8 @@ async function stillLeased(db: Db, input: GateInput, d: PushDeps): Promise<strin
 export const resolutionBranch = (number: number): string => `autocraft/resolved-${number}`;
 /** AutoCraft's own branch for the CI fix of a merge train car kept with a PR; each new car fix of the PR replaces it. */
 export const carFixBranch = (number: number): string => `autocraft/car-fix-${number}`;
+/** AutoCraft's own branch for the repair of a PR's merge in a red merge train car (TaskTrigger.carMend); each new repair of the PR replaces it. */
+export const carMendBranch = (number: number): string => `autocraft/car-mend-${number}`;
 
 /**
  * Where a resolution went: AutoCraft's own branch and its repository (owner/name), or why not. `denied`: GitHub refuses the push

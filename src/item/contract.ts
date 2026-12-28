@@ -818,6 +818,12 @@ export type MergeRefused = { head: string; at: string; reason: string; canClear:
  */
 export type CarFixAsk = { car: number; tip: string; base: string; prs?: number[]; failing: FailingTest[] };
 /**
+ * The new train's ask for the repair of a PR's merge in a red car (MergeEvent `needs-car-mend`, TaskTrigger.carMend): its job's key, the
+ * car's tip, the car's commit below the merge (`base`), the merge commit (`merged`, parents `base` and the PR's head), the errors as the
+ * check names them, the failed log, what the verdict said (`diagnosis`), and the files the repair may change. Every text is cut already.
+ */
+export type CarMendAsk = { key: string; tip: string; base: string; merged: string; errors: string[]; log: string; diagnosis: string; files: string[] };
+/**
  * A conflict resolution the train judged: its commit (null: the head as it was, or no resolution) and the commit it does not merge
  * onto (a car's base: the default branch head or the tip of the car below).
  */
@@ -1086,12 +1092,14 @@ export type Tries = {
  * The key of `FactsBase.tries`: the kind, `do:<taskId>` for a do task, `ci-fix:car` for a merge train car's CI fix
  * (TaskTrigger.carFix), which never counts toward the PR's own ci-fix tries, or `ci-fix:main` for an ejected PR's CI fix on the
  * moved default branch (TaskTrigger.onMain), whose tries count apart from those of the CI fix on the car's base, or `fix:outside`
- * for a fix-up for outside findings alone (TaskTrigger.outsideOnly), whose tries and the parts' fix-ups' never count for each other.
+ * for a fix-up for outside findings alone (TaskTrigger.outsideOnly), whose tries and the parts' fix-ups' never count for each other, or
+ * `conflict:mend` for the repair of the PR's merge in a red car (TaskTrigger.carMend), which never counts toward the PR's own conflict tries.
  */
-export type TriesKey = Exclude<TaskKind, "do"> | `do:${number}` | "ci-fix:car" | "ci-fix:main" | "fix:outside";
+export type TriesKey = Exclude<TaskKind, "do"> | `do:${number}` | "ci-fix:car" | "ci-fix:main" | "fix:outside" | "conflict:mend";
 /** The tries key of a task; null for a do spec not yet inserted (it has no tries). */
-export function triesKey(task: { kind: TaskKind; id?: number; taskId?: number; trigger?: { carFix?: unknown; onMain?: unknown; outsideOnly?: unknown } }): TriesKey | null {
+export function triesKey(task: { kind: TaskKind; id?: number; taskId?: number; trigger?: { carFix?: unknown; onMain?: unknown; outsideOnly?: unknown; carMend?: unknown } }): TriesKey | null {
   if (task.kind === "ci-fix" && task.trigger?.carFix) return "ci-fix:car";
+  if (task.kind === "conflict" && task.trigger?.carMend) return "conflict:mend";
   if (task.kind === "ci-fix" && task.trigger?.onMain) return "ci-fix:main";
   if (task.kind === "fix" && task.trigger?.outsideOnly) return "fix:outside";
   if (task.kind !== "do") return task.kind;
@@ -1427,6 +1435,11 @@ export type MergeFacts = {
    * Null once a ci-fix of that car was started (it runs, or ended), or the PR left the car.
    */
   carFix?: CarFixAsk | null;
+  /**
+   * The train asks for the repair of the PR's merge in a red car at the PR's head (MergeEvent `needs-car-mend`): only in the step of the
+   * event (reduce.ts withMergeEvent), so an ask that next() cannot take then is lost and the train asks again. Absent: none.
+   */
+  carMend?: CarMendAsk & { head: string };
   /** From the repo's settings: its merge queue runs dry (merge_dry_run), so a queued merge holds on it. Absent: false. */
   dryRun?: boolean;
   /**

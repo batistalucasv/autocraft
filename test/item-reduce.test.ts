@@ -1826,3 +1826,34 @@ test("a person's update beside an open question is queued plainly and starts wit
     await db.close();
   }
 });
+
+test("the train's ask for the repair of a merge in a red car starts one conflict on AutoCraft's side at that head, which asks nobody and is stopped when the train stops waiting", () => {
+  const ask = { key: "car mend:k", tip: "t1", base: "b1", merged: "m1", errors: ["src/a.rs: error[E0063]: missing field"], log: "log", diagnosis: "why", files: ["src/a.rs"] };
+  const car = { id: 3, head: "h1" } as unknown as NonNullable<PrFacts["merge"]["batch"]>;
+  const facts = (head: string) => prFactsOf({ review: { headAccepted: true, fullCovered: true, finalCovered: true, reviewDone: true, lastReviewTaskId: 1, recommendation: null, recommendationTaskId: null }, merge: { ...prFactsOf().merge, batch: car, carMend: { ...ask, head } } });
+  const n = next(facts("h1"));
+  assert.ok(n.type === "start-task" && n.task.kind === "conflict", JSON.stringify(n));
+  assert.deepEqual(n.task.trigger, { batchResolve: true, base: "b1", ownFaults: true, carMend: ask });
+  assert.equal(triesKey(n.task), "conflict:mend", "its tries count apart from the PR's own conflicts");
+  const older = next(facts("h0"));
+  assert.ok(!(older.type === "start-task" && older.task.trigger.carMend), "an ask for an older head starts nothing");
+  const without = next(prFactsOf({ review: facts("h1").review, merge: { ...prFactsOf().merge, batch: car } }));
+  assert.deepEqual(older, without, "and the PR goes on as without it");
+
+  const mending: Task = { ...queuedFix({ id: 61, kind: "conflict", trigger: n.task.trigger, state: "running" }) };
+  const row = rowOf(7, { state: "working", goal: "merge", approved: MIRA, acceptedHead: "h1" });
+  const ended: ItemEvent = { item: key(7), at: at(11), kind: "run-ended", taskId: 61, runId: 1 };
+  for (const [end, rule] of [
+    [{ end: "outcome", outcome: "failed", why: "no small repair" }, { type: "retry-now" }],
+    [{ end: "outcome", outcome: "failed", why: "no small repair" }, { type: "failed-twice", why: "twice" }],
+    [{ end: "outcome", outcome: "failed", why: "refused", cannot: { rule: "protected-file", detail: "clippy.toml" } }, { type: "retry-now" }],
+  ] as const) {
+    const it = applyIntent(row, ended, { facts: null, task: mending, end: end as RunEnd, fns: { applyCommands, retryRule: () => rule as never } });
+    assert.equal(it.asks.length + (it.failedTwice ? 1 : 0), 0, `nobody is asked: ${end.why}`);
+    assert.ok(it.moves.some((m) => m.id === 61 && m.patch.state === "done" && m.patch.outcome === "failed"), `one try: ${end.why}`);
+  }
+  const live = prFactsOf({ live: { pushing: { task: mending, claimed: true }, readOnly: [] } });
+  const stop = (k: string) => applyIntent(row, { item: key(7), at: at(40), kind: "merge-event", event: { kind: "car-mend-ended", item: key(7), head: "h1", key: k, reason: "no repair in time" } }, { facts: live });
+  assert.ok(stop("car mend:k").moves.some((m) => m.id === 61 && m.patch.state === "cancelled"), "the train no longer waits: the session stops");
+  assert.equal(stop("car mend:other").moves.length, 0);
+});

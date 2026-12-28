@@ -539,6 +539,16 @@ export function nextPr(f: PrFacts): Next {
   // waits here before the merge steps, and is repinned once that PR merged.
   const linked = linkNext(f);
   if (linked) return linked;
+  // 13a. The new train asks for the repair of the PR's merge in a red car at this head (MergeFacts.carMend, only in the step of its event):
+  // a conflict onto the car's commit below that merge, seeded at the car's merge, kept on AutoCraft's side. It has one try, asks nobody and
+  // pushes nothing to the branch; the train stores what it came to. A PR a writer's review holds gets none: it leaves the train.
+  const mend = f.merge.carMend;
+  if (mend && mend.head === head && !reviewHold(f)) {
+    const { key, tip, base, merged, errors, log, diagnosis, files } = mend;
+    const many = errors.length === 1 ? "an error" : `${errors.length} errors`;
+    return start(f, "conflict", null, { batchResolve: true, base, ownFaults: true, carMend: { key, tip, base, merged, errors, log, diagnosis, files } },
+      `The merge train's commit ${short(tip)} fails with ${many} blamed on this PR: AutoCraft repairs its merge in that car`);
+  }
   // 13. The PR's landing (PrFacts.landing) decides where the merge of the default branch goes. On the branch: `update`, and
   // `conflict` once git cannot merge cleanly. On AutoCraft's side (the branch cannot take that merge from AutoCraft): the conflict
   // is resolved there and a car merges the head with the resolved tree (`ownSideConflict`); only when that fails is the author
@@ -2117,7 +2127,7 @@ function start(f: Facts, kind: TaskKind, scope: TaskScope | null, trigger: TaskT
   const t = key ? f.tries[key] : undefined;
   // A car's CI fix asks nobody: once it ends, made or not, the train goes on (src/merge/train/failure.ts). Neither does a fix-up for
   // outside findings alone: one starts only for findings no failed one was for, at most OUTSIDE_SESSIONS_MAX times (outsideLeft).
-  if (t && key !== "ci-fix:car" && key !== "fix:outside" && workTries(t) >= WORK_TRIES_MAX) {
+  if (t && key !== "ci-fix:car" && key !== "fix:outside" && key !== "conflict:mend" && workTries(t) >= WORK_TRIES_MAX) {
     const own = (t.own ?? 0) >= workTries(t);
     return { type: "ask", ask: failedTwiceAsk({ kind, scope, instruction: null, trigger, headAtStart: head }, t.lastTaskId ?? 0, undefined, own), why: `${why}; two tries failed at this head` };
   }

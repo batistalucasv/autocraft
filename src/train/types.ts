@@ -142,6 +142,16 @@ export type LineEvent = { key: string; at: number } & (
   | { what: "short car"; car: string; members: number; carSize: number }
   | { what: "nothing lands"; since: number; usualMs: number }
 );
+/**
+ * What the repair of an entry's merge in a red car came to (car-mend.ts). `at`: when it came to this. `errors`: what the car failed with. A
+ * repair: the merge commit `commit` (parents: the entry's commit and `base`, the car's commit below its merge) on AutoCraft's branch `branch`
+ * of `remote`, `lines` changed against the car's merge of the entry, and their diff. None: the reason in `why`. `task`: the session's task.
+ */
+export type CarMend = { at: number; errors: string[]; task: number | null } & (
+  | { mended: true; base: string; commit: string; remote?: string; branch?: string; lines: number; diff: string }
+  | { mended: false; why: string; lines?: number }
+);
+
 /** The model call that a look has made, when, what its reply is read against, and the other looks whose events it was asked about too. */
 export type LineLookCall = { call: number; at: number; together: string[] } & LineLookNames;
 /** What a look at the line came to (line-look.ts). `answer` null: there is none, for the reason in `why`; `with`: another look has it. */
@@ -164,6 +174,8 @@ export type Train = {
   carRead?: "watch" | "on";
   /** Whether a model looks at the whole line when a car fails or landings slow down (line-look.ts). Nothing here reads its answer. Missing: it does not. */
   lineLook?: "watch";
+  /** Whether a small error that a sure verdict blames on one entry is repaired in that entry's merge (car-mend-rules.ts). `watch`: the repair is only stored. Missing: none is made. */
+  carMend?: "watch";
 };
 
 /** One thing we wait on from outside. Every try updates it by the retry rule; `last` is null until the try was answered. */
@@ -195,6 +207,12 @@ export type Job = { key: string; requestedAt: number } & (
   | { kind: "car check"; input: { sha: string; on: string }; result: CarChecked | null }
   /** Why the car with this tip failed. It stays wanted when the car is gone. `asked` is no part of its key. */
   | { kind: "car read"; input: { sha: string; asked?: CarReadCall }; result: CarRead | null }
+  /**
+   * The one repair of an entry's merge in the car with tip `tip` (whose line stands on `on`), for the failure `signature` that a sure verdict
+   * of `verdictAt` blames on the entry alone, for the reason `reason`. Only `entry` is part of its key: an entry is repaired once. The car's commit is `tip`, not `sha`:
+   * an older release that does not know this kind wants no job without a `sha` of a live car (running.ts), so it never runs it.
+   */
+  | { kind: "car mend"; input: { entry: number; tip: string; on: string; signature: string; reason: string; verdictAt: number }; result: CarMend | null }
   /** What holds landings up. `asked` is no part of its key. */
   | { kind: "line look"; input: { events: LineEvent[]; asked?: LineLookCall }; result: LineLook | null }
 );

@@ -996,6 +996,14 @@ function applyIntentOf(row0: ItemRow, event: ItemEvent, ctx: ApplyCtx): Intent {
             batch: m.car, carFix: { car: m.car, tip: m.tip, base: m.base, prs: m.prs, failing: m.failing },
           };
           break;
+        // The repair of the PR's merge in a red car: read by this step's facts (withMergeEvent), which next() starts it from. The row
+        // keeps nothing of it, so the PR's place, its refusals and its status stay as they are.
+        case "needs-car-mend":
+          break;
+        // The train stopped waiting for that repair: its session stops.
+        case "car-mend-ended":
+          for (const t of liveList(f)) if (t.kind === "conflict" && t.trigger.carMend?.key === m.key) it.moves.push(cancelMove(t.id, event.at));
+          break;
         // The car stopped waiting for its triage (its wait ran out): the session stops, and the PR waits in the car as before.
         case "car-fix-ended":
           if (row.mergeRefused?.carFix?.car === m.car) row.mergeRefused = null;
@@ -1156,7 +1164,7 @@ function onRunEnd(it: Intent, task: Task, end: Exclude<RunEnd, CancelledEnd>, tr
       // A fix-up for outside findings alone asks nobody about the block and carries nothing: its findings are left
       // (src/task/outside.ts outsideLeft), but for a blocker it confirmed.
       if (task.trigger.outsideOnly) outsideBlockers(it, task, end.result, at);
-      if (task.trigger.carFix || task.trigger.outsideOnly || (rule === "lint-timeout" && liveHead !== null && task.headAtStart !== null && liveHead !== task.headAtStart)) return;
+      if (task.trigger.carFix || task.trigger.carMend || task.trigger.outsideOnly || (rule === "lint-timeout" && liveHead !== null && task.headAtStart !== null && liveHead !== task.headAtStart)) return;
       const refused = rule === "fork-workflows" || rule === "cannot-push" ? rule : null;
       if (refused && carries(row, task, refused, carry)) {
         carryOut(it, task, block.detail, at, { kind: "cannot", rule: refused, detail: block.detail, triesLeft: tries.work + 1 < WORK_TRIES_MAX, ...(block.onHead && { onHead: true as const }) });
@@ -1717,6 +1725,11 @@ function retry(it: Intent, task: Task, end: FailedEnd | InfraEnd | StoppedEnd | 
     outsideBlockers(it, task, end.result, at);
     return;
   }
+  // The repair of the PR's merge in a red car has one try: the train ends it as no repair, and a person is never asked.
+  if (task.trigger.carMend && work) {
+    it.moves.push({ id: task.id, from: LIVE, patch: failedTry() });
+    return;
+  }
   // What such a fix-up's report said, when the gate could not run on its change.
   const reported = "outside" in end ? { summary: end.error, outside: end.outside } : undefined;
   // A fix-up for outside findings alone waits for no layer, deploy, image or limit, which would hold the merge: it ends, its findings
@@ -1751,7 +1764,7 @@ function retry(it: Intent, task: Task, end: FailedEnd | InfraEnd | StoppedEnd | 
       if (task.trigger.outsideOnly) outsideBlockers(it, task, reported, at);
       // A car's CI fix asks nobody, and neither does a fix-up for outside findings alone, or a task the PR's head has moved past at the
       // infra bound: its question would end at once.
-      if (task.trigger.carFix || task.trigger.outsideOnly || (d.block.rule === "infra-repeats" && liveHead !== null && task.headAtStart !== null && liveHead !== task.headAtStart)) break;
+      if (task.trigger.carFix || task.trigger.carMend || task.trigger.outsideOnly || (d.block.rule === "infra-repeats" && liveHead !== null && task.headAtStart !== null && liveHead !== task.headAtStart)) break;
       it.asks.push({ kind: "cannot", text: cannotText(d.block, task), recommendation: [], cause: cannotCause(task, d.block, null) });
       break;
     case "infra":
@@ -1771,7 +1784,7 @@ function retry(it: Intent, task: Task, end: FailedEnd | InfraEnd | StoppedEnd | 
       it.moves.push({ id: task.id, from: LIVE, patch: failedTry() });
       // A car's CI fix asks nobody: the train goes on with the car as a red car with no fix. Nor does a fix-up for outside findings
       // alone: they are left, and the merge goes on.
-      if (task.trigger.carFix || task.trigger.outsideOnly) break;
+      if (task.trigger.carFix || task.trigger.carMend || task.trigger.outsideOnly) break;
       {
         const own = end.end === "outcome" && end.own === true && (tries.own ?? 0) >= tries.work;
         if (!fixStops(it.row, task, { kind: "failed-twice", own })) break;
@@ -2858,7 +2871,7 @@ async function stepNow(db: Db, item: ItemKey, at: string, events: readonly ItemE
     }
     let n = d.next(facts);
     if (it.merged !== null) n = { type: "done", state: "merged", why: "the merge call returned merged" };
-    if (task && !task.trigger.carFix && !task.trigger.outsideOnly && !(n.type === "start-task" && n.task.trigger.outsideOnly) && end?.end === "outcome" && taskData.endsWithoutProgress(task, end.outcome, end.result ?? null) && !taskData.notOursEnd(task, end.outcome, end.result ?? null) && n.type === "start-task" && n.task.taskId === undefined && n.task.kind === task.kind) {
+    if (task && !task.trigger.carFix && !task.trigger.carMend && !task.trigger.outsideOnly && !(n.type === "start-task" && n.task.trigger.outsideOnly) && end?.end === "outcome" && taskData.endsWithoutProgress(task, end.outcome, end.result ?? null) && !taskData.notOursEnd(task, end.outcome, end.result ?? null) && n.type === "start-task" && n.task.taskId === undefined && n.task.kind === task.kind) {
       // The task ended without progress (nothing to do, a reply from a pushing kind, a delta review with no verdict), yet its trigger still holds: that counts as a failed try (design 3.4).
       // A CI fix that found the failure not the PR's is none: next() updates the branch or reruns the failed jobs after it. A fix-up
       // for outside findings alone asks nobody, and one that starts after a part's fix-up is not that part's trigger.
@@ -3190,6 +3203,10 @@ function withOneMergeEvent(f: Facts, event: ItemEvent): Facts {
   const ejected = f.merge.ejected;
   if (m.kind === "ejected" && ejected?.car === m.car) {
     return { ...f, merge: { ...f.merge, ejected: { ...ejected!, failing: m.failing } } };
+  }
+  if (m.kind === "needs-car-mend" && m.head === f.github.head) {
+    const { key, tip, base, merged, errors, log, diagnosis, files, head } = m;
+    return { ...f, merge: { ...f.merge, carMend: { key, tip, base, merged, errors, log, diagnosis, files, head } } };
   }
   if ((m.kind === "car-place" || m.kind === "joined-car") && m.head === f.github.head) {
     const fits = m.place.in === "car" ? f.merge.batch?.id === m.place.car : f.merge.batch === null;

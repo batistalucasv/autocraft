@@ -9,7 +9,7 @@
 // merged at every execution (TaskRun.mergedDefault), so a job restart makes the same seed and the session goes on in its workspace
 // (a merge-train car resolution merges its car's base instead). A resolution kept on AutoCraft's side for a merge batch that adds
 // lines beyond taking one side is reviewed by a model before the push check (src/task/review/resolution.ts), so a batch never
-// merges one nobody read.
+// merges one nobody read. The repair of a PR's merge in a red merge train car (TaskTrigger.carMend) runs in conflict-mend.ts.
 import type { Db } from "../../db/index.ts";
 import { changedHunks, sameOwnDiff } from "../review/own-diff.ts";
 import { hasExtras, itemTitle, resolutionExtras, resolutionReview, resolutionReviewInput, reviewedFirst, type ResolutionReviewer } from "../review/resolution.ts";
@@ -37,6 +37,7 @@ import { CloneIncompleteError } from "../../build/clone-repair.ts";
 import { infraLayerOf } from "../../effects/infra.ts";
 import { repoHasNoCi } from "../../merge/no-ci.ts";
 import { knownFailures } from "../build-check.ts";
+import { runMend } from "./conflict-mend.ts";
 
 const SCOPE = SCOPE_SENTENCES.conflict!;
 /**
@@ -162,7 +163,7 @@ const pinsOfTrain: NonNullable<ConflictDeps["pins"]> = async (db, repo, side, fi
     ? await setByCar({ db, exec, root: fixupDir(), git: side.git }, side.defaultHead, side.head, files) : [];
 
 /** In a repo with no CI nothing else checks a car's code, so there the base's failures count (gateDeps lint). */
-const failuresOfBase: NonNullable<ConflictDeps["knownFailures"]> = async (db, repo, base) => (await repoHasNoCi(db, repo) ? null : await knownFailures(db, repo, base));
+export const failuresOfBase: NonNullable<ConflictDeps["knownFailures"]> = async (db, repo, base) => (await repoHasNoCi(db, repo) ? null : await knownFailures(db, repo, base));
 
 /** Whether GitHub has commit `sha` in `repo` (its forks included); null when GitHub could not be read now. */
 export type CommitRead = (repo: string, sha: string) => Promise<boolean | null>;
@@ -272,6 +273,8 @@ export async function markersLeft(side: MergeSide, commit: string, files: string
  * of that head: the base comes from the trigger, and the seed, the before diff and the gate all use it.
  */
 export async function runConflict(db: Db, task: Task, run: TaskRun, deps: ConflictDeps): Promise<RunEnd> {
+  // The repair of the PR's merge in a red merge train car: a conflict git did not see, with its own seed, limits and review.
+  if (task.trigger.carMend) return await runMend(db, task, run, deps, task.trigger.carMend);
   let side: MergeSide, seed: string, files: string[], before: string, mergeBase: string, own: boolean;
   /** The lint problems of a clean merge the gate refused, which the session fixes in place of conflict markers. */
   let lint: string[] | null = null;

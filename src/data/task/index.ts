@@ -101,7 +101,8 @@ export const liveTasksQuery = (db: Db, pairs: readonly (readonly [string, number
   queryDb(db).k.selectFrom("tasks").select(TASK_COLS).where(kx.refIn(db, "tasks", pairs)).where("state", "in", ["queued", "running"]).orderBy("id");
 
 /**
- * The repo's PRs whose conflict resolution on AutoCraft's side is being made now (a live `conflict` task with `batchResolve`), each at
+ * The repo's PRs whose conflict resolution on AutoCraft's side is being made now (a live `conflict` task with `batchResolve`, not the
+ * repair of a merge in a red car), each at
  * the head it resolves with the time its task was made, oldest task first. A queued task counts only while a Task Runner may claim it:
  * past its backoff (`not_before`), on an item that works or waits for a runner (src/runner/core-route.ts routesNow). A task its item
  * holds (an infra wait, a pause, a question, a park) makes no resolution, so no other PR waits for it; it counts again once its item
@@ -113,7 +114,8 @@ export async function liveOwnSideResolutions(db: Db, repo: string, now = new Dat
     .select(["t.number", "t.trigger", "t.head_at_start", "t.created_at", "t.state", "t.not_before", "s.state as item_state", "s.wait_kind"])
     .where("t.repo", "=", repo).where("t.kind", "=", "conflict").where("t.state", "in", ["queued", "running"]).orderBy("t.id"));
   return rows.flatMap((r) => {
-    if (!parse<TaskTrigger>(r.trigger as string | null, {}).batchResolve || r.head_at_start === null) return [];
+    const trigger = parse<TaskTrigger>(r.trigger as string | null, {});
+    if (!trigger.batchResolve || trigger.carMend || r.head_at_start === null) return [];
     const routes = r.item_state === null || r.item_state === "working" || (r.item_state === "waiting" && r.wait_kind === "runner");
     if (r.state === "queued" && (!routes || (r.not_before !== null && r.not_before > now))) return [];
     return [{ number: Number(r.number), head: r.head_at_start, at: r.created_at }];
@@ -745,7 +747,8 @@ function triesOfRows(taskRows: readonly TriesTaskRow[], runRows: readonly TriesR
     // found the default branch merged, or found the branch cannot take the merge (a landing refusal: the merge batch merges on
     // AutoCraft's side): a session that changed nothing leaves the problems in place, so it counts toward the conflict's tries
     // instead of sending the PR back to an update that fails at lint again.
-    const conflictEnded = t.outcome !== "failed" && (!trigger.lintRefused || t.outcome === "pushed" || !!result?.mergedDefault || !!result?.landing);
+    // The repair of a merge in a red car merges no default branch.
+    const conflictEnded = t.outcome !== "failed" && !trigger.carMend && (!trigger.lintRefused || t.outcome === "pushed" || !!result?.mergedDefault || !!result?.landing);
     if (t.kind === "conflict" && t.state === "done" && conflictEnded && out.update?.unclean) delete out.update.unclean;
     const notOurs = t.state === "done" && notOursEnd(shape, t.outcome as Task["outcome"], result);
     if (notOurs) (e.notOurs ??= []).push({ taskId: Number(t.id), tests: trigger.failingTests ?? [] });

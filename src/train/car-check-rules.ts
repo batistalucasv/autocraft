@@ -24,7 +24,7 @@ function testOf(name: string): string {
   return `${words.at(-1)}${crate ? ` (${crate})` : ""}`;
 }
 /** The same failure on another commit reads the same, wherever in the file it is. */
-const nameOf = ({ step, file, name }: Pick<Found, "step" | "file" | "name">) => `${step}: ${step === "tests" ? testOf(name) : [file, name].filter(Boolean).join(" ")}`.replace(/\s+/g, " ").slice(0, NAME_CHARS).toWellFormed();
+export const nameOf = ({ step, file, name }: Pick<Found, "step" | "file" | "name">) => `${step}: ${step === "tests" ? testOf(name) : [file, name].filter(Boolean).join(" ")}`.replace(/\s+/g, " ").slice(0, NAME_CHARS).toWellFormed();
 /**
  * A signature begins with the name of the check that failed. This one begins with an empty name, which no check on GitHub has, so whatever
  * looks for its check among those of a commit finds none.
@@ -43,6 +43,11 @@ export const isAmong = (failures: ReadonlySet<string>, failure: string): boolean
 export const checkOf = (jobs: readonly Job[], sha: string): Checking | undefined => jobs.find((job): job is Checking => job.kind === "car check" && job.input.sha === sha);
 /** All that failed in the check of this car, whoever brought it. */
 const foundIn = (v: View, { tip }: Car): Found[] => { const { failed = [], others = [] } = checkOf(v.s.jobs, tip.sha)?.result ?? {}; return [...failed, ...others]; };
+/** What the check of this commit found that a signature of it names, whoever brought it. */
+export const foundFor = (jobs: readonly Job[], sha: string, signature: string): Found[] => {
+  const named = new Set(failuresIn(signature)), { failed = [], others = [] } = checkOf(jobs, sha)?.result ?? {};
+  return [...failed, ...others].filter((one) => named.has(failureOf(one)));
+};
 /** The jobs that nobody asks for without the check. */
 export const isOfCheck = (job: Job): boolean => job.kind === "car check" || (job.kind === "diagnosis" && isCarCheck(job.input.signature));
 /** What the check found in this car, in the form of failuresIn, and which of it the commit below the car does not have. */

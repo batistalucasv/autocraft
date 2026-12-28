@@ -150,7 +150,7 @@ function taskPhrase(task: Task, runner: string | null, held: string | null): Sai
         }
       case "fix": return t("Fixing the planned parts");
       case "ci-fix": return t("Fixing the failing checks");
-      case "conflict": return t("Resolving the conflict with the default branch");
+      case "conflict": return task.trigger?.carMend ? t("Repairing its merge in a merge train car") : t("Resolving the conflict with the default branch");
       case "update": return t("Updating the branch");
       case "implement": return t("Implementing the issue");
       case "plan": return t("Writing the implementation plan");

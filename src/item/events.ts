@@ -456,6 +456,8 @@ function what(event: ItemEvent): string {
         case "ejected": return `Ejected from its merge car: ${m.reason}`;
         case "needs-resolution": return `Does not merge onto ${short(m.base)} in the merge train: its conflict is resolved there`;
         case "car-fix-ended": return `Its merge car no longer waits for the triage of its failure: ${m.reason}`;
+        case "needs-car-mend": return `Its merge in the merge train's commit ${short(m.tip)} fails to build with ${m.errors.length === 1 ? "an error" : `${m.errors.length} errors`} blamed on it: AutoCraft repairs that merge, kept apart from its branch`;
+        case "car-mend-ended": return `The merge train no longer waits for the repair of its merge in a car: ${m.reason}`;
         case "needs-car-fix": return `Its merge car failed with no pull request named in the log: a model triages the failure on the car and fixes it where the fix is clear, kept with this pull request`;
         case "car-place": return m.place.in === "car" ? `Car ${m.place.index} in the merge train`
           : m.place.wait.kind === "unreadable" ? `In the merge train: cars are built without it because ${m.place.wait.why}`

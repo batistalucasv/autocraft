@@ -19,8 +19,11 @@ export function keepHouse(v: View, isStale: (at: number) => boolean): void {
   tellOfStandstill(v);
 }
 
-/** The train goes on without the check of the build pods, the read of a red car (after a while) and the look at the line, so nobody needs to hear that they take long. One that is only watched ends no standstill. */
-const isBesideWait = (v: View, what: string) => what.startsWith("job:car check:") || what.startsWith("job:car read:") || what.startsWith("job:line look:") || v.s.jobs.some((job) => what === `job:${job.key}` && isOfCheck(job));
+/**
+ * The train goes on without the check of the build pods, the read of a red car (after a while), the look at the line and the repair of a
+ * merge, so nobody needs to hear that they take long. One that is only watched ends no standstill.
+ */
+const isBesideWait = (v: View, what: string) => what.startsWith("job:car check:") || what.startsWith("job:car read:") || what.startsWith("job:line look:") || what.startsWith("job:car mend:") || v.s.jobs.some((job) => what === `job:${job.key}` && isOfCheck(job));
 
 /**
  * A red car without a known reason, while nothing runs, nothing is waited for and nothing is done: no rule has a next step for it. An
@@ -29,7 +32,7 @@ const isBesideWait = (v: View, what: string) => what.startsWith("job:car check:"
 function tellOfStandstill(v: View): void {
   const answered = v.acts.flatMap((act) => (act.do === "answered" ? [act.wait] : []));
   const goesOn = v.acts.some((act) => act.do !== "answered" && act.do !== "tell") || v.s.waits.some(({ what }) => !answered.includes(what) && !what.startsWith("job:resolution:") && !isBesideWait(v, what))
-    || v.s.jobs.some((job) => job.kind !== "resolution" && job.kind !== "car read" && job.kind !== "line look" && !(isOfCheck(job) && v.s.train.carCheck !== "on") && !job.result && !overdue(job, v.now)) || ![...v.line, ...v.probes].every(runIsOver) || v.line.some((one) => readMayStillCome(v, one))
+    || v.s.jobs.some((job) => job.kind !== "resolution" && job.kind !== "car read" && job.kind !== "line look" && job.kind !== "car mend" && !(isOfCheck(job) && v.s.train.carCheck !== "on") && !job.result && !overdue(job, v.now)) || ![...v.line, ...v.probes].every(runIsOver) || v.line.some((one) => readMayStillCome(v, one))
     || v.s.jobs.some((job) => job.kind === "car read" && readIsComing(v.s, job.input.sha, v.now));
   const at = v.line.findIndex((_, i) => unexplained(v, i));
   const sha = v.line[at]?.car.tip.sha;

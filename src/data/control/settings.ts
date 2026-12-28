@@ -316,6 +316,12 @@ export const REPO_SETTINGS = {
   mergeCarCheck: reg<"off" | "watch" | "on">("merge_car_check", "text", "off", { owner: "merge", scope: "repo" }, (r) => (r === "watch" || r === "on" ? r : "off")),
   /** Whether a model says why a red car of the new train failed: `watch` stores and logs its answer, and the train does not use it. `on`: the answer also decides which PRs leave a red car (src/train/car-read-verdicts.ts). */
   mergeCarRead: reg<"off" | "watch" | "on">("merge_car_read", "text", "off", { owner: "merge", scope: "repo" }, (r) => (r === "watch" || r === "on" ? r : "off")),
+  /**
+   * Whether a small error of a red car of the new train (a compile, lint or format error in a file it names) that a sure verdict blames on one
+   * pull request is repaired in that pull request's merge in the car: `watch` runs the one repair session and stores what it came to, and
+   * nothing uses it (src/train/car-mend-rules.ts). `on` is not built yet.
+   */
+  mergeCarMend: reg<"off" | "watch">("merge_car_mend", "text", "off", { owner: "merge", scope: "repo" }, (r) => (r === "watch" ? r : "off")),
   /** Whether a model looks at the repo's whole merge line when a car of the new train fails or landings slow down: `watch` stores its answer, and nothing uses it. */
   mergeLineLook: reg<"off" | "watch">("merge_line_look", "text", "off", { owner: "merge", scope: "repo" }, (r) => (r === "watch" ? r : "off")),
   /** Whether AutoCraft posts its "AutoCraft merge" check run on the repo's PRs (src/merge/check.ts): "on" is on. */
@@ -390,6 +396,7 @@ function repoConfig(get: Get, repo: string): RepoConfig {
     get mergeCarCheck() { return at(REPO_SETTINGS.mergeCarCheck) as "off" | "watch" | "on"; },
     get mergeCarRead() { return at(REPO_SETTINGS.mergeCarRead) as "off" | "watch" | "on"; },
     get mergeLineLook() { return at(REPO_SETTINGS.mergeLineLook) as "off" | "watch"; },
+    get mergeCarMend() { return at(REPO_SETTINGS.mergeCarMend) as "off" | "watch"; },
     get mergeCheck() { return at(REPO_SETTINGS.mergeCheck) as boolean; },
     get reviewTakeoverHours() { return at(REPO_SETTINGS.reviewTakeoverHours) as number; },
     get testRepo() { return at(REPO_SETTINGS.testRepo) as boolean; },
