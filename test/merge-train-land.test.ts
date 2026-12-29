@@ -17,7 +17,7 @@ import { savePermissions } from "../src/data/access/index.ts";
 import { insertSession, insertTask, moveTask } from "../src/data/task/index.ts";
 import { runQueue } from "../src/merge/adapter.ts";
 import { culpritAsk } from "../src/merge/train/culprit.ts";
-import { land, landedAlready, planLanding } from "../src/merge/train/land.ts";
+import { land, landedAlready, planLanding, singleLanding } from "../src/merge/train/land.ts";
 import { loadMergeCheck, saveMergeCheck } from "../src/data/merge/checks.ts";
 import { handleOutside, isOutsidePush, outsideCap, outsideSettle, stranded, withOutsidePush } from "../src/merge/train/outside.ts";
 import { newFailures, outsideFailures } from "../src/merge/train/redmain.ts";
@@ -2741,4 +2741,45 @@ test("the culprit read gets each PR's own diff from the clone", async () => {
   const ask = await culpritAsk(w.db, w.git, car, [], new Map([[1, failure]]));
   assert.deepEqual(ask?.prs.map((p) => p.files), [["a.txt"]]);
   assert.match(ask!.prs[0]!.diff, /-old\n\+new/);
+});
+
+test("a back-merged PR head does not fast-forward main off its first-parent history", async () => {
+  const w = await world();
+  const m0 = await w.commit("base");
+  const m1 = await w.commit("main moved", m0);
+  await w.pushMain(m1);
+  await saveMainMark(w.db, REPO, { sha: m1, by: "train", at: T0 });
+  const branch = await w.commit("pr work", m0);
+  const backMerged = await w.commit("Merge main into pr", branch, m1);
+  const linear = await w.commit("linear pr", m1);
+  for (const [number, sha] of [[1, backMerged], [2, linear]] as const) {
+    await w.git.must(["push", "--quiet", "--force", "https://github.com/home-org/app.git", `${sha}:refs/pull/${number}/head`]);
+  }
+  const waiting = await queue(w.db, [{ number: 1, head: backMerged }, { number: 2, head: linear }]);
+  const heads = new Map([[1, backMerged], [2, linear]]);
+  const events: MergeEvent[] = [];
+  const train = await loadTrain(w.db, REPO);
+  const strictCtx: PassCtx = { ...ctxOf(w, waiting, heads, fakeCi().ci, events), upToDate: true };
+  assert.deepEqual(await singleLanding(strictCtx, train, m1), { kind: "none" }, "strict repo rejects a back-merged PR as a car of one");
+  assert.equal((await singleLanding(strictCtx, train, m1, new Set([`1@${backMerged}`]))).kind, "single", "strict repo still takes a linear PR as a car of one");
+
+  const nonStrictCtx: PassCtx = { ...ctxOf(w, waiting, heads, fakeCi().ci, events), upToDate: false };
+  const plan = await singleLanding(nonStrictCtx, train, m1);
+  assert.equal(plan.kind, "single");
+  await land(nonStrictCtx, train, plan);
+  const landed1 = await w.remoteMain();
+  assert.notEqual(landed1, backMerged, "non-strict repo wraps the back-merged PR in a merge commit");
+  const parents1 = (await realExec("git", ["--git-dir", w.git.dir, "rev-list", "--parents", "-n", "1", landed1])).stdout.trim().split(" ").slice(1);
+  assert.deepEqual(parents1, [m1, backMerged], "main stays the first parent");
+
+  const after1 = await loadTrain(w.db, REPO);
+  const linearAfter = await w.commit("linear pr on landed1", landed1);
+  await w.git.must(["push", "--quiet", "--force", "https://github.com/home-org/app.git", `${linearAfter}:refs/pull/3/head`]);
+  const waiting3 = await queue(w.db, [{ number: 3, head: linearAfter }]);
+  const linearCtx: PassCtx = { ...ctxOf(w, waiting3, new Map([[3, linearAfter]]), fakeCi().ci, events), upToDate: false };
+  const plan2 = await singleLanding(linearCtx, after1, landed1);
+  assert.equal(plan2.kind, "single");
+  await land(linearCtx, after1, plan2);
+  assert.equal(await w.remoteMain(), linearAfter, "a linear PR on top of main still fast-forwards");
+  await w.db.close();
 });

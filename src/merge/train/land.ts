@@ -152,6 +152,14 @@ export async function singleLanding(ctx: PassCtx, train: Train, mainHead: string
       ctx.log(`  ${ctx.repo}#${first.item.number}: could not be checked against the default branch: ${String((e as Error).message ?? e).slice(0, 160)}`);
       return { kind: "none" };
     }
+  } else if (strictOf(ctx)) {
+    // A strict landing fast-forwards directly to `head`; reject back-merges that would invert main's first-parent chain.
+    try {
+      if (!(await onFirstParent(ctx.git, mainHead, head))) return { kind: "none" };
+    } catch (e) {
+      ctx.log(`  ${ctx.repo}#${first.item.number}: could not be checked against the default branch: ${String((e as Error).message ?? e).slice(0, 160)}`);
+      return { kind: "none" };
+    }
   }
   if (!(await ctx.ci.tipGreen(ctx.repo, head, mainHead)).green) return { kind: "none" };
   return { kind: "single", item: first.item, head, expected: mainHead };
@@ -206,10 +214,18 @@ async function mergedInto(ctx: PassCtx, stack: readonly Car[], mainHead: string)
   return -1;
 }
 
+/** Whether `ancestor` lies on `tip`'s first-parent history (throws when git cannot tell). */
+async function onFirstParent(git: Pick<PassCtx["git"], "git">, ancestor: string, tip: string): Promise<boolean> {
+  if (ancestor === tip) return true;
+  const r = await git.git(["rev-list", "--first-parent", "--parents", `${ancestor}..${tip}`]);
+  if (r.code !== 0) throw new Error(r.stderr);
+  return r.stdout.trim().split("\n").some((line) => line.split(" ")[1] === ancestor);
+}
+
 /**
  * How `tip` lands on `expected` in a repo that does not require up-to-date branches, read after the default branch is fetched when
  * `expected` is not in the cache: `landed` when `expected` holds `tip` already; `rewound` when the landing's bottom base (`base`) is
- * not on the default branch any more (it was rewound); `ff` when `tip` descends from `expected`; `merge` with the merged tree when
+ * not on the default branch any more (it was rewound); `ff` when `tip` descends from `expected` along its first-parent history; `merge` with the merged tree when
  * `tip` merges cleanly onto `expected`; `conflict` when not, or when the merge would undo a later change to a PR of `byHand` (by-hand.ts
  * landingTree); `unknown` when git cannot tell (a fetch failed, a commit missing).
  */
@@ -225,7 +241,7 @@ async function landingKind(ctx: PassCtx, base: string, tip: string, expected: st
     };
     if (await holds(tip, expected)) return { kind: "landed" };
     if (!(await holds(base, expected))) return { kind: "rewound" };
-    const ff = await holds(expected, tip);
+    const ff = (await holds(expected, tip)) && (await onFirstParent(ctx.git, expected, tip));
     if (ff && !byHand.length) return { kind: "ff" };
     const tree = await landingTree(ctx.git, expected, tip, byHand);
     if (ff && tree !== null) return { kind: "ff" };
