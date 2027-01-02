@@ -230,7 +230,9 @@ export function trainMerge(state: SimState, gh: SimGithub, o: { pass?: TrainPass
       case "merge-tree": {
         const [x, y] = a.slice(-2) as [string, string];
         const cx = contentOf(x), cy = contentOf(y);
-        if (conflicts(cx, cy, state.resolutions.get(y))) return { code: 1, stdout: "", stderr: "" };
+        // A commit that holds the other merges cleanly into it (its merge base is the other): a PR updated with the default branch, or with its conflict settled, is no conflict onto that branch.
+        const nested = reaches(state, y, x) || reaches(state, x, y);
+        if (!nested && conflicts(cx, cy, state.resolutions.get(y))) return { code: 1, stdout: "", stderr: "" };
         // The same two commits give the same tree, so a rebuild on the same base is the same commit (fixed dates, build.ts).
         const tree = hash("tree", x, y);
         trees.set(tree, new Set([...cx, ...cy]));
