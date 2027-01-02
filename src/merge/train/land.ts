@@ -6,7 +6,9 @@
 // compare-and-swap. A car that does not merge cleanly lets the highest green car below it that does land first; it is rebuilt on the new
 // head once no car below it is left to land (outside.ts acceptOutside). A car whose base the default branch no longer holds (a rewind)
 // is rebuilt on it, and a tip the branch holds already is recorded as landed. A car still at the head fast-forwards as above. A lone PR whose green head, with the
-// train empty, descends from main's tip (or, in a repo of the second kind, merges cleanly onto it) lands with no new run. A PR does
+// train empty, has main's tip on its first-parent history (or, in a repo of the second kind, merges cleanly onto it) lands with no new run. A head
+// that merged main but has it only as a later parent (a back-merge) never fast-forwards main, which would put the branch's own history on main's first-parent
+// chain: in a repo of the second kind it lands through a merge commit with main first, in a repo of the first kind it goes into a car built on main's head. A PR does
 // not land when a writer's changes-requested review holds it or its approver has no write access to the repo, both read live right
 // before the push. A member pushed to while in its car lands at its car head, the version that was approved and tested; its PR stays
 // open with the newer commits (riding.ts). A member merged by hand at its car head (by-hand.ts, repos of the second kind) is on the default branch already: the
@@ -130,7 +132,10 @@ function lowerGreen(cars: readonly Car[], from: number, green: ReadonlySet<numbe
 
 /**
  * A car of one: the queue's first PR not in `gone` (`<n>@<head>`: ejected or landed in this pass), when the train is empty, its head
- * descends from `mainHead` (in a repo that does not require up-to-date branches: merges cleanly onto it) and its CI there is green.
+ * has `mainHead` on its first-parent history (in a repo that does not require up-to-date branches: merges cleanly onto it, and a head
+ * that has `mainHead` only as a later parent lands through a merge commit) and its CI there is green. In a repo that requires
+ * up-to-date branches a head that has `mainHead` only as a later parent (a back-merge) is no car of one (`none`): it goes into a car
+ * built on `mainHead`, with a new run.
  */
 export async function singleLanding(ctx: PassCtx, train: Train, mainHead: string, gone: ReadonlySet<string> = new Set()): Promise<LandPlan> {
   const first = ctx.queue.find((w) => !gone.has(`${w.item.number}@${w.head}`));
